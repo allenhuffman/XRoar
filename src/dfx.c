@@ -117,7 +117,6 @@ struct dfx {
 	uint32_t dds_no;
 	uint32_t dds_index;
 	
-	int msgr_client_id;  // messenger client id
 	struct becker *becker;
 };
 
@@ -156,6 +155,15 @@ static const struct ser_struct_data dfx_ser_struct_data = {
 	.write_elem = dfx_write_elem,
 };
 
+static struct xconfig_option const dfx_options[] = {
+	{ XCO_SET_STRING_NE("romdisk", struct dfx, romdisk_filename) },
+};
+
+static const struct xconfig_set dfx_option_set = {
+	ARRAY_N_ELEMENTS(dfx_options),
+	dfx_options
+};
+
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 static void dfx_attach(struct cart *c);
@@ -165,7 +173,6 @@ static uint8_t dfx_write(struct cart *, uint16_t A, bool P2, bool R2, uint8_t D)
 static void dfx_reset(struct cart *c, bool hard);
 static bool dfx_has_interface(struct cart *c, const char *ifname);
 static void dfx_attach_interface(struct cart *c, const char *ifname, void *intf);
-static void dfx_ui_set_hd_filename(void *, int tag, void *smsg);
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -215,10 +222,12 @@ static struct part *dfx_allocate(void) {
 }
 
 static void dfx_initialise(struct part *p, void *options) {
+	struct cart_config *cc = options;
 	cart_rom_initialise(p, options);
 	struct dfx *dfx = (struct dfx *)p;
 	memset(dfx->romdisk, 0xff, DFX_ROMDISK_SIZE_BYTES);
 	memset(dfx->rom_in_ram, 0xff, DFX_ROM_IMAGE_SIZE_BYTES);
+	xconfig_parse_list_struct(&dfx_option_set, cc->opts, p);
 	part_add_component(p, part_create("dfx_audio", NULL), "CSG");
 }
 
@@ -249,9 +258,9 @@ static bool dfx_finish(struct part *p) {
 	// to avoid tick delta overflow
 	dfx_audio_set_callback_fn(dfx->csg, (void *)dfx_status_update_fn, dfx);
 
-	// Join the ui messenger groups we're interested in
-	dfx->msgr_client_id = messenger_client_register();
-	ui_messenger_join_group(dfx->msgr_client_id, ui_tag_hd_filename, MESSENGER_NOTIFY_DELEGATE(dfx_ui_set_hd_filename, dfx));
+	if (dfx->romdisk_filename) {
+		dfx_load_rom_image(dfx->romdisk, "romdisk", dfx->romdisk_filename, DFX_ROMDISK_SIZE_BYTES);
+	}
 
 	dfx->rom_bank_mask = (c->ROM->slot_size - 1) & 0x3c000;	// todo: is this right?
 
@@ -263,7 +272,6 @@ static void dfx_free(struct part *p) {
 	free(dfx->romdisk);
 	free(dfx->romdisk_filename);
 	free(dfx->rom_in_ram);
-	messenger_client_unregister(dfx->msgr_client_id);
 	becker_close(dfx->becker);
 	cart_rom_free(p);
 }
@@ -335,23 +343,6 @@ static bool dfx_write_elem(void *sptr, struct ser_handle *sh, int tag) {
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-
-static void dfx_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
-	struct dfx *dfx = sptr;
-	struct ui_state_message *uimsg = smsg;
-	assert(tag == ui_tag_hd_filename);
-	int drive = uimsg->value;
-	if (drive != 0) {
-		return;
-	}
-	if (uimsg->data) {
-		const char *filename = uimsg->data;
-		free(dfx->romdisk_filename);
-		dfx->romdisk_filename = xstrdup(filename);
-		dfx_load_rom_image(dfx->romdisk, "romdisk", filename, DFX_ROMDISK_SIZE_BYTES);
-	}
-}
-
 
 static void dfx_reset(struct cart *c, bool hard) {
 	struct dfx *dfx = (struct dfx *)c;
