@@ -12,10 +12,18 @@
  * See COPYING.GPL for redistribution conditions.
  */
 
-/* Research into how SAM VDG mode transitions affect addressing and the various
- * associated "glitches" by Stewart Orchard.
+/* Sources
  *
- * This code reflects the implementation in the SAMx4 SAM reproduction.
+ * - MC6883/SN74LS783 and SN74LS785 data sheets, Motorola
+ *
+ * - Prerelease SAM schematic from 1979, made public November 2026 [moto79]
+ *
+ * This code reflects the implementation in the SAMx4 SAM reproduction,
+ * including later adjustments from [moto79].
+ *
+ * Research into how SAM VDG mode transitions affect addressing and the various
+ * associated "glitches" by Stewart Orchard.  These glitches are caused by
+ * propagation delays in the gating of dividers within the SAM.
  */
 
 #include "top-config.h"
@@ -41,64 +49,6 @@ static uint16_t const ram_row_masks[5] = { 0x7f, 0x7f, 0xff, 0xff, 0xff };
 static uint8_t const ram_col_shifts[5] = { 6, 7, 8, 8, 7 };
 static uint16_t const ram_col_masks[5] = { 0x3f, 0x7f, 0xff, 0xff, 0x7f };
 static uint16_t const ram_ras1_bits[5] = { 0x1000, 0x4000, 0, 0, 0x4000 };
-
-// VDG X & Y divider configurations and HSync clear mode.
-
-enum { DIV1 = 0, DIV2, DIV3, DIV12 };
-enum { CLRN = 0, CLR3, CLR4 };
-
-static const int vdg_ydivs[8] = { DIV12, DIV1, DIV3, DIV1, DIV2, DIV1, DIV1, DIV1 };
-static const int vdg_xdivs[8] = {  DIV1, DIV3, DIV1, DIV2, DIV1, DIV1, DIV1, DIV1 };
-static const int vdg_hclrs[8] = {  CLR4, CLR3, CLR4, CLR3, CLR4, CLR3, CLR4, CLRN };
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-
-#define VC_B15_5  (0)
-#define VC_YDIV4  (1)
-#define VC_YDIV3  (2)
-#define VC_YDIV2  (3)
-#define VC_B4     (4)
-#define VC_XDIV3  (5)
-#define VC_XDIV2  (6)
-#define VC_B3_0   (7)
-#define VC_GROUND (8)
-#define NUM_VCOUNTERS (9)
-
-struct vcounter {
-	uint16_t value;
-	bool input;
-	bool output;
-	uint16_t val_mod;
-	uint16_t out_mask;
-	int input_from;
-};
-
-static struct ser_struct ser_struct_vcounter[] = {
-	SER_ID_STRUCT_ELEM(1, struct vcounter, input),
-	SER_ID_STRUCT_ELEM(2, struct vcounter, value),
-	SER_ID_STRUCT_ELEM(3, struct vcounter, output),
-};
-
-static const struct ser_struct_data vcounter_ser_struct_data = {
-	.elems = ser_struct_vcounter,
-	.num_elems = ARRAY_N_ELEMENTS(ser_struct_vcounter),
-};
-
-static const struct {
-	int input_from;
-	uint16_t val_mod;
-	uint16_t out_mask;
-} vcounter_init[NUM_VCOUNTERS] = {
-	{ VC_B4,    2048, 0 },
-	{ VC_YDIV3,    4, 2 },
-	{ VC_B4,       3, 2 },
-	{ VC_B4,       2, 1 },
-	{ VC_B3_0,     2, 1 },
-	{ VC_B3_0,     3, 2 },
-	{ VC_B3_0,     2, 1 },
-	{ -1,         16, 8 },
-	{ -1,          0, 0 }
-};
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -151,7 +101,6 @@ struct MC6883_private {
 	// -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 	// -- Address multiplexer
 
-	// Address multiplexer
 	uint16_t ram_row_mask;
 	uint8_t ram_col_shift;
 	uint16_t ram_col_mask;
@@ -162,16 +111,40 @@ struct MC6883_private {
 	// -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 	// -- VDG
 
-	// Glitching
-	//
-	// Comparison of V to Vprev provides the "glitching".
-
-	unsigned Vprev;
-
 	// Counters, dividers
 
-	int clr_mode;  // end of line clear mode: CLR4, CLR3 or CLRN
-	struct vcounter vcounter[NUM_VCOUNTERS];
+	bool hr;  // horizontal reset
+	bool vr;  // vertical reset
+
+	// Address counter (B) divided into three sections
+	unsigned b15_5;
+	unsigned b4;
+	unsigned b3_0;
+
+	// X dividers
+	unsigned xdiv3;
+	bool xdiv3_out;
+	unsigned xdiv2;
+	bool xdiv2_out;
+
+	// Logic to clock B4
+	bool clock_b4_001;
+	bool clock_b4_011;
+	bool clock_b4;
+
+	// Y dividers
+	unsigned ydiv12;  // actually a ÷4
+	bool ydiv12_out;  // clocked from the ÷3
+	unsigned ydiv3;
+	bool ydiv3_out;
+	unsigned ydiv2;
+	bool ydiv2_out;
+
+	// Logic to clock B5
+	bool clock_b5_000;
+	bool clock_b5_010;
+	bool clock_b5_100;
+	bool clock_b5;
 
 	// -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 	// -- Variant
@@ -189,12 +162,32 @@ struct MC6883_private {
 #define MC6883_SER_RAM_RAS1_BIT  (10)
 #define MC6883_SER_RAM_RAS1      (11)
 #define MC6883_SER_OLD_P         (12)
+#define MC6883_SER_OLD_CLR_MODE  (19)
+#define MC6883_SER_OLD_VC_B15_5  (20)
+#define MC6883_SER_OLD_VC_B4     (21)
+#define MC6883_SER_OLD_VC_B3_0   (22)
+#define MC6883_SER_OLD_VC_YDIV4  (23)
+#define MC6883_SER_OLD_VC_YDIV3  (24)
+#define MC6883_SER_OLD_VC_YDIV2  (25)
+#define MC6883_SER_OLD_VC_XDIV3  (26)
+#define MC6883_SER_OLD_VC_XDIV2  (27)
+#define MC6883_SER_OLD_VPREV     (36)
 
 static struct ser_struct ser_struct_mc6883[] = {
 	// Old values translated on read:
 	SER_ID_STRUCT_UNHANDLED(MC6883_SER_Z),
 	SER_ID_STRUCT_UNHANDLED(MC6883_SER_V),
 	SER_ID_STRUCT_UNHANDLED(MC6883_SER_REG),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_CLR_MODE),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VC_B15_5),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VC_B4),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VC_B3_0),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VC_YDIV4),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VC_YDIV3),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VC_YDIV2),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VC_XDIV3),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VC_XDIV2),
+	SER_ID_STRUCT_UNHANDLED(MC6883_SER_OLD_VPREV),
 
 	// Deprecated:
 	SER_ID_STRUCT_UNHANDLED(MC6883_SER_RAM_ROW_MASK),
@@ -225,18 +218,27 @@ static struct ser_struct ser_struct_mc6883[] = {
 	SER_ID_STRUCT_ELEM(30, struct MC6883_private, M),
 	SER_ID_STRUCT_ELEM(6, struct MC6883_private, TY),
 
-	SER_ID_STRUCT_ELEM(36, struct MC6883_private, Vprev),
-
-	SER_ID_STRUCT_ELEM(19, struct MC6883_private, clr_mode),
-
-	SER_ID_STRUCT_SUBSTRUCT(20, struct MC6883_private, vcounter[VC_B15_5], &vcounter_ser_struct_data),
-	SER_ID_STRUCT_SUBSTRUCT(21, struct MC6883_private, vcounter[VC_B4], &vcounter_ser_struct_data),
-	SER_ID_STRUCT_SUBSTRUCT(22, struct MC6883_private, vcounter[VC_B3_0], &vcounter_ser_struct_data),
-	SER_ID_STRUCT_SUBSTRUCT(23, struct MC6883_private, vcounter[VC_YDIV4], &vcounter_ser_struct_data),
-	SER_ID_STRUCT_SUBSTRUCT(24, struct MC6883_private, vcounter[VC_YDIV3], &vcounter_ser_struct_data),
-	SER_ID_STRUCT_SUBSTRUCT(25, struct MC6883_private, vcounter[VC_YDIV2], &vcounter_ser_struct_data),
-	SER_ID_STRUCT_SUBSTRUCT(26, struct MC6883_private, vcounter[VC_XDIV3], &vcounter_ser_struct_data),
-	SER_ID_STRUCT_SUBSTRUCT(27, struct MC6883_private, vcounter[VC_XDIV2], &vcounter_ser_struct_data),
+	// 39 reserved
+	SER_ID_STRUCT_ELEM(40, struct MC6883_private, b15_5),
+	SER_ID_STRUCT_ELEM(41, struct MC6883_private, b4),
+	SER_ID_STRUCT_ELEM(42, struct MC6883_private, b3_0),
+	SER_ID_STRUCT_ELEM(43, struct MC6883_private, xdiv3),
+	SER_ID_STRUCT_ELEM(44, struct MC6883_private, xdiv3_out),
+	SER_ID_STRUCT_ELEM(45, struct MC6883_private, xdiv2),
+	SER_ID_STRUCT_ELEM(46, struct MC6883_private, xdiv2_out),
+	SER_ID_STRUCT_ELEM(47, struct MC6883_private, clock_b4_001),
+	SER_ID_STRUCT_ELEM(48, struct MC6883_private, clock_b4_011),
+	SER_ID_STRUCT_ELEM(49, struct MC6883_private, clock_b4),
+	SER_ID_STRUCT_ELEM(50, struct MC6883_private, ydiv12),
+	SER_ID_STRUCT_ELEM(51, struct MC6883_private, ydiv12_out),
+	SER_ID_STRUCT_ELEM(52, struct MC6883_private, ydiv3),
+	SER_ID_STRUCT_ELEM(53, struct MC6883_private, ydiv3_out),
+	SER_ID_STRUCT_ELEM(54, struct MC6883_private, ydiv2),
+	SER_ID_STRUCT_ELEM(55, struct MC6883_private, ydiv2_out),
+	SER_ID_STRUCT_ELEM(56, struct MC6883_private, clock_b5_000),
+	SER_ID_STRUCT_ELEM(57, struct MC6883_private, clock_b5_010),
+	SER_ID_STRUCT_ELEM(58, struct MC6883_private, clock_b5_100),
+	SER_ID_STRUCT_ELEM(59, struct MC6883_private, clock_b5),
 
 	SER_ID_STRUCT_ELEM(38, struct MC6883_private, want_785),
 };
@@ -251,7 +253,6 @@ static const struct ser_struct_data mc6883_ser_struct_data = {
 	.write_elem = mc6883_write_elem,
 };
 
-static void update_vcounter_inputs(struct MC6883_private *sam);
 static void update_from_register(struct MC6883_private *);
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -307,24 +308,12 @@ static struct part *mc6883_allocate(void) {
 	samp->debug.part.get_register = DELEGATE_AS1(uint32, int, mc6883_get_register, sam);
 	samp->debug.part.set_register = DELEGATE_AS2(void, int, uint32, mc6883_set_register, sam);
 
-	// Set up VDG address divider sources.  Set initial Vprev=7 so that first
-	// call to reset() changes them.
-	sam->Vprev = 7;
-
-	for (int i = 0; i < NUM_VCOUNTERS; i++) {
-		sam->vcounter[i].input_from = vcounter_init[i].input_from;
-		sam->vcounter[i].val_mod = vcounter_init[i].val_mod;
-		sam->vcounter[i].out_mask = vcounter_init[i].out_mask;
-	}
-
 	return p;
 }
 
 static bool mc6883_finish(struct part *p) {
 	struct MC6883_private *sam = (struct MC6883_private *)p;
 	sam->want_785 = part_is_a(p, "SN74LS785");
-	sam->Vprev = sam->V;
-	update_vcounter_inputs(sam);
 	update_from_register(sam);
 	return 1;
 }
@@ -366,7 +355,21 @@ static bool mc6883_read_elem(void *sptr, struct ser_handle *sh, int tag) {
 	case MC6883_SER_RAM_RAS1_BIT:
 	case MC6883_SER_RAM_RAS1:
 	case MC6883_SER_OLD_P:
+	case MC6883_SER_OLD_CLR_MODE:
+	case MC6883_SER_OLD_VPREV:
 		break;
+
+	case MC6883_SER_OLD_VC_B15_5:
+	case MC6883_SER_OLD_VC_B4:
+	case MC6883_SER_OLD_VC_B3_0:
+	case MC6883_SER_OLD_VC_YDIV4:
+	case MC6883_SER_OLD_VC_YDIV3:
+	case MC6883_SER_OLD_VC_YDIV2:
+	case MC6883_SER_OLD_VC_XDIV3:
+	case MC6883_SER_OLD_VC_XDIV2:
+		// these used to be substructs, skip the whole thing:
+		while (!ser_error(sh) && ser_read_tag(sh) > 0);
+		return !ser_error(sh);
 
 	default:
 		return 0;
@@ -388,6 +391,16 @@ static bool mc6883_write_elem(void *sptr, struct ser_handle *sh, int tag) {
 	case MC6883_SER_RAM_RAS1_BIT:
 	case MC6883_SER_RAM_RAS1:
 	case MC6883_SER_OLD_P:
+	case MC6883_SER_OLD_CLR_MODE:
+	case MC6883_SER_OLD_VC_B15_5:
+	case MC6883_SER_OLD_VC_B4:
+	case MC6883_SER_OLD_VC_B3_0:
+	case MC6883_SER_OLD_VC_YDIV4:
+	case MC6883_SER_OLD_VC_YDIV3:
+	case MC6883_SER_OLD_VC_YDIV2:
+	case MC6883_SER_OLD_VC_XDIV3:
+	case MC6883_SER_OLD_VC_XDIV2:
+	case MC6883_SER_OLD_VPREV:
 		break;
 
 	default:
@@ -567,86 +580,160 @@ static unsigned mc6883_decode(struct MC6883 *samp, bool RnW, uint16_t A) {
 	return RnW ? 0 : data_S[A >> 13];
 }
 
-static void vcounter_set(struct MC6883_private *sam, int i, int val);
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-static void vcounter_update(struct MC6883_private *sam, int i) {
-	bool old_input = sam->vcounter[i].input;
-	bool new_input = sam->vcounter[sam->vcounter[i].input_from].output;
-	if (new_input != old_input) {
-		sam->vcounter[i].input = new_input;
-		if (!new_input) {
-			vcounter_set(sam, i, (sam->vcounter[i].value + 1) % sam->vcounter[i].val_mod);
-		}
+// Video address clocking largely derived from [moto79], except where noted.
+
+// B15..5 are reset to F (right padded with zeroes) during vertical reset.
+
+static void vcounter_set_clock_b5(struct MC6883_private *sam, bool value) {
+	bool old_clock_b5 = sam->clock_b5;
+
+	sam->clock_b5 = value;
+
+	if (sam->vr) {
+		sam->b15_5 = sam->F >> 5;
+	} else if (old_clock_b5 && !sam->clock_b5) {
+		// Falling edge of clock input
+		sam->b15_5 = (sam->b15_5 + 1) & 0x7ff;
 	}
 }
 
-static void vcounter_set(struct MC6883_private *sam, int i, int val) {
-	sam->vcounter[i].value = val;
-	sam->vcounter[i].output = val & sam->vcounter[i].out_mask;
-	// Never need to check VC_GROUND or VC_B3_0
-	for (int j = 0; j < NUM_VCOUNTERS - 2; j++) {
-		if (sam->vcounter[j].input_from == i)
-			vcounter_update(sam, j);
+// B4 output is fed to:
+//
+// - Divide-by-12, output gated with V=0
+// - Divide-by-3, output gated with V=2
+// - Divide-by-2, output gated with V=4
+// - Pass-through catch-all for other V
+//
+// A 4-input NAND combines the output of each to form a clock to B5.
+//
+// B4 is cleared during vertical reset, or during horizontal reset in even
+// modes.
+//
+// The divide-by-12 is formed by chaining the divide-by-3 output through
+// a divide-by-4.
+//
+// [moto79] does not show the divide-by-2, and suggests that the catch-all uses
+// the B4 clock input.  These would have been corrected before release.
+
+static void vcounter_set_clock_b4(struct MC6883_private *sam, bool value) {
+	bool old_clock_b4 = sam->clock_b4;
+	bool old_b4 = sam->b4;
+	bool old_ydiv3_out = sam->ydiv3_out;
+
+	sam->clock_b4 = value;
+
+	if (sam->vr || (sam->hr && !(sam->V & 1))) {
+		sam->b4 = 0;
+	} else if (old_clock_b4 && !sam->clock_b4) {
+		// Falling edge of clock input
+		sam->b4 = !sam->b4;
 	}
+
+	if (sam->vr) {
+		sam->ydiv12 = 0;
+		sam->ydiv12_out = 0;
+		sam->ydiv3 = 0;
+		sam->ydiv3_out = 0;
+		sam->ydiv2 = 0;
+		sam->ydiv2_out = 0;
+	} else {
+		if (sam->b4 != old_b4) {
+			if (++sam->ydiv2 >= 2) {
+				sam->ydiv2 = 0;
+				sam->ydiv2_out = !sam->ydiv2_out;
+			}
+			if (++sam->ydiv3 >= 3) {
+				sam->ydiv3 = 0;
+				sam->ydiv3_out = !sam->ydiv3_out;
+			}
+			if (sam->ydiv3_out != old_ydiv3_out) {
+				++sam->ydiv12;
+				if (sam->ydiv12 >= 4) {
+					sam->ydiv12 = 0;
+					sam->ydiv12_out = !sam->ydiv12_out;
+				}
+			}
+		}
+	}
+
+	// Evaluate the signal forming the clock to B5 in two steps to simulate
+	// propagation delays in the SAM that produce address 'glitches'.
+
+	bool clock_b5_xxa = !(!(sam->V & 4) && !(sam->V & 1));
+	bool clock_b5_xxb = !(sam->V == 4);
+	bool clock_b5_xxx = !(sam->b4 && clock_b5_xxa && clock_b5_xxb);
+	vcounter_set_clock_b5(sam, !(sam->clock_b5_000 && sam->clock_b5_010 && sam->clock_b5_100 && clock_b5_xxx));
+
+	sam->clock_b5_000 = !(sam->ydiv12_out && sam->V == 0);
+	sam->clock_b5_010 = !(sam->ydiv3_out && sam->V == 2);
+	sam->clock_b5_100 = !(sam->ydiv2_out && sam->V == 4);
+	vcounter_set_clock_b5(sam, !(sam->clock_b5_000 && sam->clock_b5_010 && sam->clock_b5_100 && clock_b5_xxx));
+}
+
+// B3 output is fed to:
+//
+// - Divide-by-3, gated with V=1
+// - Divide-by-2, gated with V=3
+// - Pass-through catch-all for other V
+//
+// A 3-input NAND combines the output of each to form a clock to B4.
+//
+// B3..1 are cleared during vertical reset, or during horizontal reset if not
+// in "DMA" mode.  (Note: in a real system, B0 is passed through from DA0, here
+// it is cleared too).
+
+static void vcounter_set_b3_0(struct MC6883_private *sam, unsigned value) {
+	bool old_b3 = !!(sam->b3_0 & 8);
+
+	bool is_DMA = (sam->V == 7);
+
+	if (sam->vr || (sam->hr && !is_DMA)) {
+		sam->b3_0 = 0;
+	} else {
+		sam->b3_0 = value & 0xf;
+	}
+
+	bool b3 = !!(sam->b3_0 & 8);
+	if (sam->vr) {
+		sam->xdiv3 = 0;
+		sam->xdiv3_out = 0;
+		sam->xdiv2 = 0;
+		sam->xdiv2_out = 0;
+	} else if (b3 != old_b3) {
+		if (++sam->xdiv3 >= 3) {
+			sam->xdiv3 = 0;
+			sam->xdiv3_out = !sam->xdiv3_out;
+		}
+		if (++sam->xdiv2 >= 2) {
+			sam->xdiv2 = 0;
+			sam->xdiv2_out = !sam->xdiv2_out;
+		}
+	}
+
+	// Evaluate the signal forming the clock to B4 in two steps to simulate
+	// propagation delays in the SAM that produce address 'glitches'.
+
+	bool clock_b4_xxa = !(!(sam->V & 4) && (sam->V & 1));
+	bool clock_b4_xxx = !(b3 && clock_b4_xxa);
+	vcounter_set_clock_b4(sam, !(sam->clock_b4_001 && sam->clock_b4_011 && clock_b4_xxx));
+
+	sam->clock_b4_001 = !(sam->xdiv3_out && sam->V == 1);
+	sam->clock_b4_011 = !(sam->xdiv2_out && sam->V == 3);
+	vcounter_set_clock_b4(sam, !(sam->clock_b4_001 && sam->clock_b4_011 && clock_b4_xxx));
 }
 
 static void mc6883_vdg_hsync(struct MC6883 *samp, bool level) {
 	struct MC6883_private *sam = (struct MC6883_private *)samp;
-	if (level)
-		return;
-
-	switch (sam->clr_mode) {
-
-	case CLR4:
-		// clear bits 4..1
-		sam->vcounter[VC_B3_0].value = 0;
-		sam->vcounter[VC_B3_0].output = 0;
-		sam->vcounter[VC_XDIV3].input = 0;
-		sam->vcounter[VC_XDIV2].input = 0;
-		sam->vcounter[VC_B4].input = 0;
-		sam->vcounter[VC_B4].value = 0;
-		sam->vcounter[VC_B4].output = 0;
-		vcounter_update(sam, VC_YDIV2);
-		vcounter_update(sam, VC_YDIV3);
-		vcounter_update(sam, VC_YDIV4);
-		vcounter_update(sam, VC_B15_5);
-		break;
-
-	case CLR3:
-		// clear bits 3..1
-		sam->vcounter[VC_B3_0].value = 0;
-		sam->vcounter[VC_B3_0].output = 0;
-		vcounter_update(sam, VC_XDIV2);
-		vcounter_update(sam, VC_XDIV3);
-		vcounter_update(sam, VC_B4);
-		break;
-
-	default:
-		break;
-	}
-
-}
-
-static inline void vcounter_reset(struct MC6883_private *sam, int i) {
-	sam->vcounter[i].input = 0;
-	sam->vcounter[i].value = 0;
-	sam->vcounter[i].output = 0;
+	sam->hr = !level;
+	vcounter_set_b3_0(sam, sam->b3_0);
 }
 
 static void mc6883_vdg_fsync(struct MC6883 *samp, bool level) {
 	struct MC6883_private *sam = (struct MC6883_private *)samp;
-	if (!level) {
-		return;
-	}
-	vcounter_reset(sam, VC_B3_0);
-	vcounter_reset(sam, VC_XDIV2);
-	vcounter_reset(sam, VC_XDIV3);
-	vcounter_reset(sam, VC_B4);
-	vcounter_reset(sam, VC_YDIV2);
-	vcounter_reset(sam, VC_YDIV3);
-	vcounter_reset(sam, VC_YDIV4);
-	vcounter_reset(sam, VC_B15_5);
-	sam->vcounter[VC_B15_5].value = sam->F >> 5;
+	sam->vr = !level;
+	vcounter_set_b3_0(sam, sam->b3_0);
 }
 
 // Called with the number of bytes of video data required.  Any one call will
@@ -666,8 +753,8 @@ static int mc6883_vdg_bytes(struct MC6883 *samp, int nbytes) {
 	// whatever was being access by the CPU.  This won't be terribly
 	// accurate, as this function is called a lot less frequently than the
 	// CPU address changes.
-	uint16_t b3_0 = sam->vcounter[VC_B3_0].value;
-	uint32_t V = (sam->vcounter[VC_B15_5].value << 5) | (sam->vcounter[VC_B4].value << 4) | b3_0;
+	uint16_t b3_0 = sam->b3_0;
+	uint32_t V = (sam->b15_5 << 5) | (sam->b4 << 4) | b3_0;
 	if (sam->mpu_rate_fast) {
 		samp->Vrow = samp->Zrow;
 		samp->Vcol = samp->Zcol;
@@ -683,7 +770,7 @@ static int mc6883_vdg_bytes(struct MC6883 *samp, int nbytes) {
 	// divisor), but it will never fall here, so don't need to check for
 	// that.
 	if ((b3_0 + nbytes) < 16) {
-		vcounter_set(sam, VC_B3_0, b3_0 + nbytes);
+		vcounter_set_b3_0(sam, b3_0 + nbytes);
 		return nbytes;
 	}
 
@@ -691,115 +778,15 @@ static int mc6883_vdg_bytes(struct MC6883 *samp, int nbytes) {
 	// falling edge to the X divider, so work through how that affects
 	// subsequent address bits.
 	nbytes = 16 - b3_0;
-	vcounter_set(sam, VC_B3_0, 15);  // in case rising edge of b3 was skipped
-	vcounter_set(sam, VC_B3_0, 0);  // falling edge of b3
+	vcounter_set_b3_0(sam, 15);  // in case rising edge of b3 was skipped
+	vcounter_set_b3_0(sam, 0);  // falling edge of b3
 	return nbytes;
 }
 
-static void update_vcounter_inputs(struct MC6883_private *sam) {
-	switch (vdg_ydivs[sam->V]) {
-	case DIV12:
-		sam->vcounter[VC_B15_5].input_from = VC_YDIV4;
-		break;
-	case DIV3:
-		sam->vcounter[VC_B15_5].input_from = VC_YDIV3;
-		break;
-	case DIV2:
-		sam->vcounter[VC_B15_5].input_from = VC_YDIV2;
-		break;
-	case DIV1: default:
-		sam->vcounter[VC_B15_5].input_from = VC_B4;
-		break;
-	}
-	switch (vdg_xdivs[sam->V]) {
-	case DIV3:
-		sam->vcounter[VC_B4].input_from = VC_XDIV3;
-		break;
-	case DIV2:
-		sam->vcounter[VC_B4].input_from = VC_XDIV2;
-		break;
-	case DIV1: default:
-		sam->vcounter[VC_B4].input_from = VC_B3_0;
-		break;
-	}
-}
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 static void update_from_register(struct MC6883_private *sam) {
-	int old_ydiv = vdg_ydivs[sam->Vprev];
-	int old_xdiv = vdg_xdivs[sam->Vprev];
-
-	int new_ydiv = vdg_ydivs[sam->V];
-	int new_xdiv = vdg_xdivs[sam->V];
-	sam->clr_mode = vdg_hclrs[sam->V];
-
-	sam->Vprev = sam->V;
-
-	if (new_ydiv != old_ydiv) {
-		switch (new_ydiv) {
-		case DIV12:
-			if (old_ydiv == DIV3) {
-				// 'glitch'
-				sam->vcounter[VC_B15_5].input_from = VC_GROUND;
-				vcounter_update(sam, VC_B15_5);
-			} else if (old_ydiv == DIV2) {
-				// 'glitch'
-				sam->vcounter[VC_B15_5].input_from = VC_B4;
-				vcounter_update(sam, VC_B15_5);
-			}
-			sam->vcounter[VC_B15_5].input_from = VC_YDIV4;
-			break;
-		case DIV3:
-			if (old_ydiv == DIV12) {
-				// 'glitch'
-				sam->vcounter[VC_B15_5].input_from = VC_GROUND;
-				vcounter_update(sam, VC_B15_5);
-			}
-			sam->vcounter[VC_B15_5].input_from = VC_YDIV3;
-			break;
-		case DIV2:
-			if (old_ydiv == DIV12) {
-				// 'glitch'
-				sam->vcounter[VC_B15_5].input_from = VC_B4;
-				vcounter_update(sam, VC_B15_5);
-			}
-			sam->vcounter[VC_B15_5].input_from = VC_YDIV2;
-			break;
-		case DIV1: default:
-			sam->vcounter[VC_B15_5].input_from = VC_B4;
-			break;
-		}
-		vcounter_update(sam, VC_YDIV2);
-		vcounter_update(sam, VC_YDIV3);
-		vcounter_update(sam, VC_YDIV4);
-		vcounter_update(sam, VC_B15_5);
-	}
-
-	if (new_xdiv != old_xdiv) {
-		switch (new_xdiv) {
-		case DIV3:
-			if (old_xdiv == DIV2) {
-				// 'glitch'
-				sam->vcounter[VC_B4].input_from = VC_GROUND;
-				vcounter_update(sam, VC_B4);
-			}
-			sam->vcounter[VC_B4].input_from = VC_XDIV3;
-			break;
-		case DIV2:
-			if (old_xdiv == DIV3) {
-				// 'glitch'
-				sam->vcounter[VC_B4].input_from = VC_GROUND;
-				vcounter_update(sam, VC_B4);
-			}
-			sam->vcounter[VC_B4].input_from = VC_XDIV2;
-			break;
-		case DIV1: default:
-			sam->vcounter[VC_B4].input_from = VC_B3_0;
-			break;
-		}
-		vcounter_update(sam, VC_XDIV2);
-		vcounter_update(sam, VC_XDIV3);
-		vcounter_update(sam, VC_B4);
-	}
+	vcounter_set_b3_0(sam, sam->b3_0);
 
 	int msize = sam->M;
 	if (sam->want_785 && msize == 1 && sam->P) {
