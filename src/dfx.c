@@ -29,23 +29,23 @@
 
 /*
  * DragonFX emulation notes:
- * 
+ *
  * The 'hardware' is itself an emulation running on a Pi Pico 2,
  * connecting via the cartridge port.
  * Registers are mapped via the P2 select line (0xff40-0xff5f)
  * ROM is mapped via the R2 select line (0xc000 - 0xfeff)
  * Audio via the cartridge sound line
- * 
- * Main features provided by the DragonFX firmware: 
+ *
+ * Main features provided by the DragonFX firmware:
  * - 16 x 16K rom banks
  * - 2MB rom disk
  * - 4 channel native audio with variable duty pulse, dds waveforms and noise
  * - SN76489 emulation, 15 or 16 bit noise lfsr, three clock rates
- * 
+ *
  * The rom banks are restored from flash to ram on reset.
  * The rom image in ram may be overwritten by copying
  * sectors from the rom disk or rom image in flash.
- * 
+ *
  */
 
 
@@ -116,7 +116,7 @@ struct dfx {
 	// dds lut write feature state
 	uint32_t dds_no;
 	uint32_t dds_index;
-	
+
 	struct becker *becker;
 };
 
@@ -206,7 +206,7 @@ static struct part *dfx_allocate(void) {
 	*dfx = (struct dfx){0};
 
 	cart_rom_init(c);
-	
+
 	dfx->romdisk = xmalloc(DFX_ROMDISK_SIZE_BYTES);
 	dfx->rom_in_ram = xmalloc(DFX_ROM_IMAGE_SIZE_BYTES);
 
@@ -253,7 +253,7 @@ static bool dfx_finish(struct part *p) {
 	if (!cart_rom_finish(p)) {
 		return 0;
 	}
-	
+
 	// get the dfx audio update routine to call our status update routine
 	// to avoid tick delta overflow
 	dfx_audio_set_callback_fn(dfx->csg, (void *)dfx_status_update_fn, dfx);
@@ -262,7 +262,7 @@ static bool dfx_finish(struct part *p) {
 		dfx_load_rom_image(dfx->romdisk, "romdisk", dfx->romdisk_filename, DFX_ROMDISK_SIZE_BYTES);
 	}
 
-	dfx->rom_bank_mask = (c->ROM->slot_size - 1) & 0x3c000;	// todo: is this right?
+	dfx->rom_bank_mask = (c->ROM->slot_size - 1) & 0x3c000;  // todo: is this right?
 
 	return 1;
 }
@@ -318,7 +318,7 @@ static bool dfx_read_elem(void *sptr, struct ser_handle *sh, int tag) {
 		dfx->romdisk_filename = ser_read_string(sh);
 		if (dfx->romdisk_filename) {
 			dfx_load_rom_image(dfx->romdisk, "romdisk", dfx->romdisk_filename, DFX_ROMDISK_SIZE_BYTES);
-		}	
+		}
 		return 1;
 	case DFX_SER_ROM_IN_RAM:
 		ser_read(sh, dfx->rom_in_ram, DFX_ROM_IMAGE_SIZE_BYTES);
@@ -367,7 +367,7 @@ static void dfx_reset(struct cart *c, bool hard) {
 	dfx->sector_busy = false;
 	dfx->dds_no = 0;
 	dfx->dds_index = 0;
-	
+
 	dfx_audio_configure(dfx->csg, 0, dfx->snd->framerate, EVENT_TICK_RATE, event_current_tick);
 	if (dfx->becker)
 		becker_reset(dfx->becker);
@@ -550,7 +550,7 @@ static void write_feature_disk_stream(struct dfx *dfx, unsigned addr, unsigned d
 	case 1:
 		dfx->stream_pos = dfx->stream_pos_h + (data << 8);
 		dfx->disk_op_start_tick = event_current_tick;
-		dfx->sector_busy = false;	// cancel pending operation
+		dfx->sector_busy = false;  // cancel pending operation
 		dfx->stream_busy = true;
 		break;
 	}
@@ -597,7 +597,7 @@ static void write_feature_disk_sector(struct dfx *dfx, unsigned addr, unsigned d
 		dfx->dest_offset_h = (data << 16);
 		break;
 	case 3:
-		dfx->stream_busy = false;	// cancel pending operations
+		dfx->stream_busy = false;  // cancel pending operations
 		dfx->sector_busy = false;
 		unsigned dest_offset = dfx->dest_offset_h + (data << 8);
 		if (dest_offset > (DFX_ROM_IMAGE_SIZE_BYTES - 256)) break;

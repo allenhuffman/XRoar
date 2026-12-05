@@ -20,7 +20,7 @@
  *  \par Sources
  *
  *  - DragonFX  (todo: add link to DragonFX repo when it goes public)
- * 
+ *
  *  - SN76489AN data sheet
  *
  *  - SMS Power!  SN76489 - Development, http://www.smspower.org/Development/SN76489
@@ -54,7 +54,7 @@
  *   emulation of a range of systems.
  *   Starts up silent unlike real TI chip
  *   No ready signal or restriction on write speed
- * 
+ *
  * Native audio notes:
  *   Output is balanced around zero with similar pk-pk to SN76489
  *   Pulse waveforms are generated using polyBLEP algorithm which dramatically
@@ -86,21 +86,21 @@
 
 
 struct dfx_native_audio_channel {
-	unsigned type;		// 0 - pulse, 1 - dds
-	unsigned phase;		// waveform phase counter
-	unsigned freq;		// frequency tuning value (output frequency = freq * update_rate / (1<<PHASE_COUNTER_SIZE) )
-	unsigned freq_h;	// latched value for atomic update
-	unsigned duty;		// pulse waveform duty modifier
-	int vol;			// channel volume
-	int vol_sync;		// volume delayed for zero-crossing
-	unsigned dds_wave_no;	// channel waveform number 0-31
-	unsigned dds_wave_no_sync;	// waveform delayed for zero-crossing
-	unsigned blep_state;	// pulse polyBLEP state machine current state
-	unsigned phase_thr;		// pulse polyBLEP state machine time of next state
-	unsigned t_blep;		// pulse polyBLEP lookup table index
-	int cur_op;				// pulse polyBLEP current output
-	int lfsr;			// noise lfsr
-	int lfsr_op;		// current lfsr output
+	unsigned type;          // 0 - pulse, 1 - dds
+	unsigned phase;         // waveform phase counter
+	unsigned freq;          // frequency tuning value (output frequency = freq * update_rate / (1<<PHASE_COUNTER_SIZE) )
+	unsigned freq_h;        // latched value for atomic update
+	unsigned duty;          // pulse waveform duty modifier
+	int vol;                // channel volume
+	int vol_sync;           // volume delayed for zero-crossing
+	unsigned dds_wave_no;   // channel waveform number 0-31
+	unsigned dds_wave_no_sync;  // waveform delayed for zero-crossing
+	unsigned blep_state;    // pulse polyBLEP state machine current state
+	unsigned phase_thr;     // pulse polyBLEP state machine time of next state
+	unsigned t_blep;        // pulse polyBLEP lookup table index
+	int cur_op;             // pulse polyBLEP current output
+	int lfsr;               // noise lfsr
+	int lfsr_op;            // current lfsr output
 };
 
 
@@ -121,8 +121,8 @@ struct dfx_audio_private {
 	dfx_audio_callback_fn callback_fn;
 	void *callback_fn_context;
 
-	uint8_t config;		// configuration byte for snapshot
-	bool sn76489;		// enable sn76489 emulation, else native audio
+	uint8_t config;         // configuration byte for snapshot
+	bool sn76489;           // enable sn76489 emulation, else native audio
 
 	// SN76489 state
 
@@ -138,8 +138,8 @@ struct dfx_audio_private {
 	bool sn_noise_white;  // 0 = periodic, 1 = white
 	bool sn_noise_tone3;  // 1 = clocked from output of tone3
 	unsigned sn_noise_lfsr;
-	unsigned sn_lfsr_taps;		// lfsr feedback taps: TI 0x0003, SMS 0x0009
-	unsigned sn_lfsr_top_bit;	// lfsr top bit: TI 14, SMS 15
+	unsigned sn_lfsr_taps;          // lfsr feedback taps: TI 0x0003, SMS 0x0009
+	unsigned sn_lfsr_top_bit;       // lfsr top bit: TI 14, SMS 15
 
 	// Native audio state
 	struct dfx_native_audio_channel nat_channel[4];
@@ -157,7 +157,6 @@ struct dfx_audio_private {
 #define DFX_AUDIO_SER_DDS_LUT_STATE (14)
 
 static struct ser_struct ser_struct_dfx_audio[] = {
-
 	SER_ID_STRUCT_ELEM(1, struct dfx_audio_private, refrate),
 	SER_ID_STRUCT_ELEM(2, struct dfx_audio_private, tickrate),
 	SER_ID_STRUCT_ELEM(3, struct dfx_audio_private, sn76489),
@@ -204,7 +203,6 @@ static void dfx_audio_initialise(struct part *p, void *options);
 static bool dfx_audio_finish(struct part *p);
 static void dfx_audio_free(struct part *p);
 
-
 static const struct partdb_entry_funcs dfx_audio_funcs = {
 	.allocate = dfx_audio_allocate,
 	.initialise = dfx_audio_initialise,
@@ -223,14 +221,14 @@ static struct part *dfx_audio_allocate(void) {
 
 	*csg_ = (struct dfx_audio_private){0};
 
-	csg_->sn76489 = false;	// select native audio
+	csg_->sn76489 = false;  // select native audio
 
 	// dfx initialises all sn76489 channels to full attenuation (off)
 	for (int c = 0; c < 4; c++) {
 		csg_->sn_frequency[c] = csg_->sn_counter[c] = 0x400;
 		csg_->sn_amplitude[c][1] = sn_attenuation[15];
 	}
-	
+
 	for (int c = 0; c < 4; c++) {
 		struct dfx_native_audio_channel *ch = &csg_->nat_channel[c];
 		ch->type = 0;
@@ -370,8 +368,8 @@ static const int8_t polyblep_lut[BLEP_LUT_SIZE] = {
 // available).
 
 static int tick_delta(uint32_t t0, uint32_t t1) {
-        uint32_t dt = t0 - t1;
-        return *(int32_t *)&dt;
+	uint32_t dt = t0 - t1;
+	return *(int32_t *)&dt;
 }
 
 // set up dfx audio according to config byte
@@ -379,7 +377,7 @@ static int tick_delta(uint32_t t0, uint32_t t1) {
 // upper nybble: 0 - 125KHz (native), 1 - 222KHz (SMS), 2 - 250KHz (BBC, GMC)
 
 void dfx_audio_configure(struct dfx_audio *csg, int config, int framerate, int tickrate,
-		       uint32_t tick) {
+			 uint32_t tick) {
 	struct dfx_audio_private *csg_ = (struct dfx_audio_private *)csg;
 
 	if (config >= 0) {
@@ -614,9 +612,9 @@ float dfx_audio_get_audio(void *sptr, uint32_t tick, int nframes, float *buf) {
 			if (noise_clock) {
 				// input transition to high clocks the LFSR
 				csg_->sn_noise_lfsr = (csg_->sn_noise_lfsr >> 1) |
-							((unsigned)(csg_->sn_noise_white
-							? u32_parity(csg_->sn_noise_lfsr & csg_->sn_lfsr_taps)
-					     : (csg_->sn_noise_lfsr & 1)) << csg_->sn_lfsr_top_bit);
+				                      ((unsigned)(csg_->sn_noise_white
+				                        ? u32_parity(csg_->sn_noise_lfsr & csg_->sn_lfsr_taps)
+				                        : (csg_->sn_noise_lfsr & 1)) << csg_->sn_lfsr_top_bit);
 				bool state = csg_->sn_noise_lfsr & 1;
 				csg_->sn_state[3] = state;
 				csg_->sn_level[3] = csg_->sn_amplitude[3][state];
@@ -635,7 +633,7 @@ float dfx_audio_get_audio(void *sptr, uint32_t tick, int nframes, float *buf) {
 				struct dfx_native_audio_channel *ch = &csg_->nat_channel[c];
 
 				switch(ch->type) {
-				case 0:	// polyBlep pulse waveform
+				case 0:  // polyBlep pulse waveform
 					if(ch->phase >= ch->phase_thr) {
 						switch(ch->blep_state) {
 						case 0:
@@ -675,7 +673,7 @@ float dfx_audio_get_audio(void *sptr, uint32_t tick, int nframes, float *buf) {
 					i_output += ch->cur_op * ch->vol >> 7;
 					break;
 
-				case 1:	// dds waveform
+				case 1:  // dds waveform
 					ch->phase &= PHASE_COUNTER_MASK;
 					if(ch->phase < ch->freq) {
 						// synchronise waveform changes at zero phase to reduce clicking
@@ -685,7 +683,7 @@ float dfx_audio_get_audio(void *sptr, uint32_t tick, int nframes, float *buf) {
 					i_output += (csg_->dfx_dds_lut[ch->dds_wave_no_sync][ch->phase >> DDS_SHIFT] * ch->vol_sync) >> 7;
 					break;
 
-				default: // noise
+				default:  // noise
 					if (ch->phase & 0x10000) {
 						ch->phase &= 0xffff;
 						ch->lfsr_op = -(ch->lfsr & 1);
