@@ -231,8 +231,7 @@ static void dfx_initialise(struct part *p, void *options) {
 	part_add_component(p, part_create("dfx_audio", NULL), "CSG");
 }
 
-void dfx_status_update_fn(struct dfx *dfx);
-
+static void dfx_status_update_fn(struct dfx *dfx);
 
 static bool dfx_finish(struct part *p) {
 	struct dfx *dfx = (struct dfx *)p;
@@ -256,7 +255,7 @@ static bool dfx_finish(struct part *p) {
 
 	// get the dfx audio update routine to call our status update routine
 	// to avoid tick delta overflow
-	dfx_audio_set_callback_fn(dfx->csg, (void *)dfx_status_update_fn, dfx);
+	dfx_audio_set_callback_fn(dfx->csg, (dfx_audio_callback_fn)dfx_status_update_fn, dfx);
 
 	if (dfx->romdisk_filename) {
 		dfx_load_rom_image(dfx->romdisk, "romdisk", dfx->romdisk_filename, DFX_ROMDISK_SIZE_BYTES);
@@ -305,7 +304,7 @@ static int dfx_load_rom_image(void *rom, const char *descrip, const char *filena
 	}
 	fclose(fd);
 
-	LOG_PAR_MOD_PRINT("dfx", descrip, "%s (%u bytes)\n", filename, file_size);
+	LOG_PAR_MOD_PRINT("dfx", descrip, "%s (%lld bytes)\n", filename, (long long)file_size);
 	return 1;
 }
 
@@ -417,10 +416,10 @@ static int tick_delta(uint32_t t0, uint32_t t1) {
 static uint8_t dfx_feature_status(struct dfx *dfx) {
 	if (!dfx->stream_busy & !dfx->sector_busy) return 0;
 	int dt = tick_delta(event_current_tick, dfx->disk_op_start_tick);
-	if (dfx->stream_busy && (dt > EVENT_US(160))) {
+	if (dfx->stream_busy && (dt > (int)EVENT_US(160))) {
 		dfx->stream_busy = false;
 	}
-	if (dfx->sector_busy && (dt > EVENT_US(160))) {
+	if (dfx->sector_busy && (dt > (int)EVENT_US(160))) {
 		dfx->sector_busy = false;
 		memcpy(dfx->disk_sector_dst, dfx->disk_sector_src, 256);
 	}
@@ -428,7 +427,7 @@ static uint8_t dfx_feature_status(struct dfx *dfx) {
 }
 
 
-void dfx_status_update_fn(struct dfx *dfx) {
+static void dfx_status_update_fn(struct dfx *dfx) {
 	(void)dfx_feature_status(dfx);
 }
 
@@ -508,7 +507,8 @@ static uint8_t dfx_write(struct cart *c, uint16_t A, bool P2, bool R2, uint8_t D
 		// feature select
 		dfx->feature_id = D;
 		return D;
-	case 0x8 ... 0xf:
+	case 0x8: case 0x9: case 0xa: case 0xb:
+	case 0xc: case 0xd: case 0xe: case 0xf:
 		// feature registers
 		switch (dfx->feature_id) {
 		case DFX_FT_DISK_STREAM:
@@ -522,7 +522,10 @@ static uint8_t dfx_write(struct cart *c, uint16_t A, bool P2, bool R2, uint8_t D
 			break;
 		}
 		return D;
-	case 0x10 ... 0x1f:
+	case 0x10: case 0x11: case 0x12: case 0x13:
+	case 0x14: case 0x15: case 0x16: case 0x17:
+	case 0x18: case 0x19: case 0x1a: case 0x1b:
+	case 0x1c: case 0x1d: case 0x1e: case 0x1f:
 		// native audio registers
 		sound_update(dfx->snd);
 		if (dfx->csg) {

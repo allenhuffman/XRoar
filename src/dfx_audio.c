@@ -533,7 +533,6 @@ void dfx_audio_write_dds_lut(struct dfx_audio *csg, int dds_no, int dds_index, u
 
 float dfx_audio_get_audio(void *sptr, uint32_t tick, int nframes, float *buf) {
 	struct dfx_audio_private *csg_ = sptr;
-	struct dfx_audio *csg = &csg_->public;
 
 	if (csg_->callback_fn) {
 		csg_->callback_fn(csg_->callback_fn_context);
