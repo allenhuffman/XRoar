@@ -689,7 +689,7 @@ float dfx_audio_get_audio(void *sptr, uint32_t tick, int nframes, float *buf) {
 						ch->lfsr >>= 1;
 						ch->lfsr ^= ch->lfsr_op & 0xd008; // pretty decent lfsr for noise
 					}
-					i_output += ((ch->lfsr_op << 1) + 1) * ch->vol;
+					i_output += ((ch->lfsr_op * 2) + 1) * ch->vol;
 				}
 
 				ch->phase = (ch->phase + ch->freq);
