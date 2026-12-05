@@ -1,5 +1,7 @@
  * MC6821 interrupt timing fixes [by Ian Wellock]
  * New DragonFX cartridge support [by Stewart Orchard]
+ * MC6883, SAMx8: use video counter logic from recently-published prerelease
+   SAM schematic
 
 Version 1.13.1, Sun 15 Nov 2026
 
