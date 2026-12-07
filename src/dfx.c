@@ -102,8 +102,8 @@ struct dfx {
 	uint32_t rom_bank_offset;
 	uint32_t feature_id;
 	uint32_t disk_op_start_tick;
-	char *disk_sector_src;
-	char *disk_sector_dst;
+	uint32_t disk_sector_src;
+	uint32_t disk_sector_dst;
 	// rom disk stream feature state
 	uint32_t stream_pos_h;
 	uint32_t stream_pos;
@@ -413,6 +413,8 @@ static int tick_delta(uint32_t t0, uint32_t t1) {
 	return *(int32_t *)&dt;
 }
 
+static uint8_t *rom_disk_pointer(struct dfx *dfx, unsigned offset);
+
 static uint8_t dfx_feature_status(struct dfx *dfx) {
 	if (!dfx->stream_busy & !dfx->sector_busy) return 0;
 	int dt = tick_delta(event_current_tick, dfx->disk_op_start_tick);
@@ -421,7 +423,10 @@ static uint8_t dfx_feature_status(struct dfx *dfx) {
 	}
 	if (dfx->sector_busy && (dt > (int)EVENT_US(160))) {
 		dfx->sector_busy = false;
-		memcpy(dfx->disk_sector_dst, dfx->disk_sector_src, 256);
+		uint8_t *dst = dfx->rom_in_ram + dfx->disk_sector_dst;
+		uint8_t *src = rom_disk_pointer(dfx, dfx->disk_sector_src);
+		if (dst && src)
+			memcpy(dst, src, 256);
 	}
 	return (dfx->stream_busy | dfx->sector_busy) & 1;
 }
@@ -604,9 +609,9 @@ static void write_feature_disk_sector(struct dfx *dfx, unsigned addr, unsigned d
 		dfx->sector_busy = false;
 		unsigned dest_offset = dfx->dest_offset_h + (data << 8);
 		if (dest_offset > (DFX_ROM_IMAGE_SIZE_BYTES - 256)) break;
-		dfx->disk_sector_src = rom_disk_pointer(dfx, dfx->source_offset);
-		if (dfx->disk_sector_src) {
-			dfx->disk_sector_dst = dfx->rom_in_ram + dest_offset;
+		if (rom_disk_pointer(dfx, dfx->source_offset) != NULL) {
+			dfx->disk_sector_src = dfx->source_offset;
+			dfx->disk_sector_dst = dest_offset;
 			dfx->sector_busy = true;
 			dfx->disk_op_start_tick = event_current_tick;
 			// sector is copied after busy delay
