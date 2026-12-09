@@ -98,7 +98,6 @@ static void vosdl_ui_set_menubar(void *, int tag, void *smsg);
 
 static void notify_frame_rate(void *, bool is_60hz);
 
-static void recreate_renderer(struct ui_sdl3_interface *);
 static void SDLCALL print_property(void *sptr, SDL_PropertiesID props, const char *name);
 
 bool sdl_vo_init(struct ui_sdl3_interface *uisdl3) {
@@ -190,7 +189,7 @@ bool sdl_vo_init(struct ui_sdl3_interface *uisdl3) {
 
 	// Create window, setting fullscreen hint if appropriate
 	Uint32 wflags = SDL_WINDOW_RESIZABLE;
-	uisdl3->vo_window = SDL_CreateWindow("XRoar", vosdl->window_area.w, vosdl->window_area.h, wflags);
+	SDL_CreateWindowAndRenderer("XRoar", vosdl->window_area.w, vosdl->window_area.h, wflags, &uisdl3->vo_window, &vosdl->sdl_renderer);
 	SDL_SetWindowMinimumSize(uisdl3->vo_window, 160, 120);
 	uisdl3->vo_window_id = SDL_GetWindowID(uisdl3->vo_window);
 
@@ -220,7 +219,7 @@ bool sdl_vo_init(struct ui_sdl3_interface *uisdl3) {
 
 	// Create renderer
 
-	recreate_renderer(uisdl3);
+	SDL_SetRenderVSync(vosdl->sdl_renderer, vo->vsync ? SDL_RENDERER_VSYNC_ADAPTIVE : SDL_RENDERER_VSYNC_DISABLED);
 
 	if (!vosdl->sdl_renderer) {
 		LOG_MOD_SUB_ERROR("sdl", "vo", "failed to create renderer\n");
@@ -282,24 +281,6 @@ static void SDLCALL print_property(void *sptr, SDL_PropertiesID props, const cha
 		LOG_PRINT("%s%s=%s\n", pre, name, SDL_GetBooleanProperty(props, name, 0) ? "true" : "false");
 		break;
 	}
-}
-
-static void recreate_renderer(struct ui_sdl3_interface *uisdl3) {
-	struct ui_interface *ui = &uisdl3->ui_interface;
-
-	struct vo_interface *vo = ui->vo_interface;
-	struct vo_sdl_interface *vosdl = (struct vo_sdl_interface *)vo;
-
-	if (vosdl->sdl_renderer) {
-		SDL_DestroyRenderer(vosdl->sdl_renderer);
-		vosdl->sdl_renderer = NULL;
-	}
-
-	SDL_PropertiesID props = SDL_CreateProperties();
-	SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, uisdl3->vo_window);
-	SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, vo->vsync ? 1 : 0);
-	vosdl->sdl_renderer = SDL_CreateRendererWithProperties(props);
-	SDL_DestroyProperties(props);
 }
 
 // We need to recreate the texture whenever the viewport changes (it needs to
@@ -431,7 +412,6 @@ void sdl_vo_notify_size_changed(struct ui_sdl3_interface *uisdl3, int w, int h) 
 // renderer [...] and then reinitialize everything."
 
 void sdl_vo_notify_render_device_reset(struct ui_sdl3_interface *uisdl3) {
-	recreate_renderer(uisdl3);
 	update_viewport(uisdl3);
 }
 
@@ -448,7 +428,10 @@ static void vosdl_ui_set_vsync(void *sptr, int tag, void *smsg) {
 	(void)tag;
 	(void)smsg;
 	struct ui_sdl3_interface *uisdl3 = sptr;
+	struct vo_interface *vo = uisdl3->ui_interface.vo_interface;
+	struct vo_sdl_interface *vosdl = (struct vo_sdl_interface *)vo;
 
+	SDL_SetRenderVSync(vosdl->sdl_renderer, vo->vsync ? SDL_RENDERER_VSYNC_ADAPTIVE : SDL_RENDERER_VSYNC_DISABLED);
 	sdl_vo_notify_render_device_reset(uisdl3);
 }
 
