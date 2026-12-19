@@ -137,9 +137,9 @@ static void joydev_js_physical_init(void) {
 	} else {
 		LOG_MOD_DEBUG(1, "joydev", "Joystick devices found:\n");
 		LOG_DEBUG(1, "\t%-3s %-31s %-7s %-7s\n", "Idx", "Description", "Axes", "Buttons");
+		// Sort the list so we can spot removed devices
+		qsort(globbuf.gl_pathv, globbuf.gl_pathc, sizeof(char *), compar_device_path);
 	}
-	// Sort the list so we can spot removed devices
-	qsort(globbuf.gl_pathv, globbuf.gl_pathc, sizeof(char *), compar_device_path);
 	// Now iterate
 	for (unsigned i = 0; i < globbuf.gl_pathc; i++) {
 		if (strlen(globbuf.gl_pathv[i]) < prefix_len)
