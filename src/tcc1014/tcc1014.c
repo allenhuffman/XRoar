@@ -702,7 +702,6 @@ void tcc1014_reset(struct TCC1014 *gimep) {
 	gime->PIA1B_shadow.pdr = 0;
 	event_queue_abs(&gime->hs_fall_event, t + TCC1014_tSL);
 	update_from_gime_registers(gime);
-	//gime->vram_bit = 0;
 	gime->have_vdata_cache = 0;
 }
 
@@ -1066,7 +1065,6 @@ static void do_hs_fall(void *sptr) {
 
 	unsigned tHS_VB = gime->variant->tHS_VB[HR2][HR0][BP];
 
-	//gime->vram_bit = 0;
 	gime->have_vdata_cache = 0;
 
 	event_queue_abs(&gime->hs_rise_event, t + gime->variant->tHS);
