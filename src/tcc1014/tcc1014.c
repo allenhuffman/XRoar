@@ -115,7 +115,8 @@ struct TCC1014_private {
 	struct event hs_fall_event;
 	struct event hs_rise_event;
 	struct event vb_irq_event;
-	struct event hb_irq_event;
+	struct event hb_begin_event;
+	struct event hb_end_event;
 
 	event_ticks scanline_start;
 	unsigned scanline;
@@ -247,6 +248,10 @@ struct TCC1014_private {
 	unsigned IL0_state;
 	unsigned IL1_state;
 	unsigned IL2_state;
+	bool HBORD;
+	unsigned HBORD_state;
+	bool VBORD;
+	unsigned VBORD_state;
 
 	// Flags
 	bool inverted_text;
@@ -312,10 +317,13 @@ static struct ser_struct ser_struct_tcc1014[] = {
 	SER_ID_STRUCT_ELEM(6, struct TCC1014, IL0),
 	SER_ID_STRUCT_ELEM(7, struct TCC1014, IL1),
 	SER_ID_STRUCT_ELEM(8, struct TCC1014, IL2),
+	SER_ID_STRUCT_ELEM(58, struct TCC1014_private, VBORD),
+	SER_ID_STRUCT_ELEM(59, struct TCC1014_private, HBORD),
 
 	SER_ID_STRUCT_TYPE(9, ser_type_event, struct TCC1014_private, hs_fall_event),
 	SER_ID_STRUCT_TYPE(10, ser_type_event, struct TCC1014_private, hs_rise_event),
-	SER_ID_STRUCT_TYPE(11, ser_type_event, struct TCC1014_private, hb_irq_event),
+	SER_ID_STRUCT_TYPE(11, ser_type_event, struct TCC1014_private, hb_begin_event),
+	SER_ID_STRUCT_TYPE(57, ser_type_event, struct TCC1014_private, hb_end_event),
 	SER_ID_STRUCT_TYPE(12, ser_type_event, struct TCC1014_private, vb_irq_event),
 	// 13 was fs_rise_event, now handled int vb_irq_event
 	SER_ID_STRUCT_TYPE(14, ser_type_tick, struct TCC1014_private, scanline_start),
@@ -505,7 +513,8 @@ static void tcc1014_write_register(struct TCC1014_private *gime, unsigned reg, u
 // Horizontal timing points
 static void do_hs_fall(void *);
 static void do_hs_rise(void *);
-static void do_hb_irq(void *);
+static void do_hb_begin(void *);
+static void do_hb_end(void *);
 static void do_vb_irq(void *);
 static void do_update_timer(void *);
 
@@ -574,7 +583,8 @@ static struct part *tcc1014_allocate(void) {
 	gime->public.signal_fs = DELEGATE_DEFAULT1(void, bool);
 	event_init(&gime->hs_fall_event, MACHINE_EVENT_LIST, DELEGATE_AS0(void, do_hs_fall, gime));
 	event_init(&gime->hs_rise_event, MACHINE_EVENT_LIST, DELEGATE_AS0(void, do_hs_rise, gime));
-	event_init(&gime->hb_irq_event, MACHINE_EVENT_LIST, DELEGATE_AS0(void, do_hb_irq, gime));
+	event_init(&gime->hb_begin_event, MACHINE_EVENT_LIST, DELEGATE_AS0(void, do_hb_begin, gime));
+	event_init(&gime->hb_end_event, MACHINE_EVENT_LIST, DELEGATE_AS0(void, do_hb_end, gime));
 	event_init(&gime->vb_irq_event, MACHINE_EVENT_LIST, DELEGATE_AS0(void, do_vb_irq, gime));
 	event_init(&gime->timer.update_event, MACHINE_EVENT_LIST, DELEGATE_AS0(void, do_update_timer, gime));
 
@@ -607,8 +617,10 @@ static bool tcc1014_finish(struct part *p) {
 		event_queue(&gime->hs_rise_event);
 	if (gime->vb_irq_event.next == &gime->vb_irq_event)
 		event_queue(&gime->vb_irq_event);
-	if (gime->hb_irq_event.next == &gime->hb_irq_event)
-		event_queue(&gime->hb_irq_event);
+	if (gime->hb_begin_event.next == &gime->hb_begin_event)
+		event_queue(&gime->hb_begin_event);
+	if (gime->hb_end_event.next == &gime->hb_end_event)
+		event_queue(&gime->hb_end_event);
 	if (gime->timer.update_event.next == &gime->timer.update_event)
 		event_queue(&gime->timer.update_event);
 
@@ -624,7 +636,8 @@ static bool tcc1014_finish(struct part *p) {
 void tcc1014_free(struct part *p) {
 	struct TCC1014_private *gime = (struct TCC1014_private *)p;
 	event_dequeue(&gime->timer.update_event);
-	event_dequeue(&gime->hb_irq_event);
+	event_dequeue(&gime->hb_end_event);
+	event_dequeue(&gime->hb_begin_event);
 	event_dequeue(&gime->vb_irq_event);
 	event_dequeue(&gime->hs_rise_event);
 	event_dequeue(&gime->hs_fall_event);
@@ -722,6 +735,14 @@ void tcc1014_mem_cycle(void *sptr, bool RnW, uint16_t A) {
 		SET_INTERRUPT(gime, INT_EI0);
 	}
 	gime->IL0_state = gimep->IL0 ? INT_EI0 : 0;
+	if (gime->HBORD && !gime->HBORD_state) {
+		SET_INTERRUPT(gime, INT_HBORD);
+	}
+	gime->HBORD_state = gime->HBORD ? INT_HBORD : 0;
+	if (gime->VBORD && !gime->VBORD_state) {
+		SET_INTERRUPT(gime, INT_VBORD);
+	}
+	gime->VBORD_state = gime->VBORD ? INT_VBORD : 0;
 
 	gimep->S = 7;
 	gimep->RAS = 0;
@@ -950,7 +971,7 @@ static void tcc1014_write_register(struct TCC1014_private *gime, unsigned reg, u
 		gime->irq_state &= val;
 		gime->public.IRQ &= val;
 		{
-			unsigned set_int = ((gime->timer.counter == 0) ? INT_TMR : 0) | gime->IL2_state | gime->IL1_state | gime->IL0_state;
+			unsigned set_int = ((gime->timer.counter == 0) ? INT_TMR : 0) | gime->VBORD_state | gime->HBORD_state | gime->IL2_state | gime->IL1_state | gime->IL0_state;
 			gime->irq_state |= (set_int & changed & val);
 			gime->public.IRQ = (gime->registers[0] & 0x20) ? (gime->irq_state & 0x3f) : 0;
 		}
@@ -961,7 +982,7 @@ static void tcc1014_write_register(struct TCC1014_private *gime, unsigned reg, u
 		gime->firq_state &= val;
 		gime->public.FIRQ &= val;
 		{
-			unsigned set_int = ((gime->timer.counter == 0) ? INT_TMR : 0) | gime->IL2_state | gime->IL1_state | gime->IL0_state;
+			unsigned set_int = ((gime->timer.counter == 0) ? INT_TMR : 0) | gime->VBORD_state | gime->HBORD_state | gime->IL2_state | gime->IL1_state | gime->IL0_state;
 			gime->firq_state |= (set_int & changed & val);
 			gime->public.FIRQ = (gime->registers[0] & 0x10) ? (gime->firq_state & 0x3f) : 0;
 		}
@@ -1079,9 +1100,10 @@ static void do_hs_rise(void *sptr) {
 
 	// HS rising edge
 	DELEGATE_CALL(gime->public.signal_hs, 1);
+	gime->HBORD = 0;
 }
 
-static void do_hb_irq(void *sptr) {
+static void do_hb_begin(void *sptr) {
 	struct TCC1014_private *gime = sptr;
 
 #ifdef HAVE_GIME_DEBUG
@@ -1090,7 +1112,7 @@ static void do_hb_irq(void *sptr) {
 	GIME_MOD_DEBUG(3, "HBORD (%-3u+%-3u) ", gime->scanline, l_dt(gime));
 #endif
 
-	render_scanline(gime, gime->hb_irq_event.at_tick);
+	render_scanline(gime, gime->hb_begin_event.at_tick);
 
 	gime->row_advance = 0;
 	if (gime->vertical.active_area) {
@@ -1100,11 +1122,16 @@ static void do_hb_irq(void *sptr) {
 		}
 	}
 
+	// Set horizontal border interrupt source
+	gime->HBORD = 1;
+
 	GIME_DEBUG(3, "%05x->%05x  %2d->%2d\n", old_B, gime->B, old_row, gime->row);
+}
 
-	// Horizontal border interrupt
-	SET_INTERRUPT(gime, INT_HBORD);
-
+static void do_hb_end(void *sptr) {
+	struct TCC1014_private *gime = sptr;
+	// Clear horizontal border interrupt source
+	gime->HBORD = 0;
 }
 
 // This timing point occurs near the beginning of the left border.  It's the
@@ -1175,6 +1202,7 @@ static void do_vb_irq(void *sptr) {
 
 	unsigned tHS_LB = tHS + tBP;
 	unsigned tHS_RB = tHS + tBP + tLB + tAA;
+	unsigned tHS_FP = tHS + tBP + tLB + tAA + tRB;
 
 	gime->horizontal.tHS_LB = tHS_LB;
 	gime->horizontal.tHS_AA = gime->horizontal.tHS_LB + tLB;
@@ -1182,11 +1210,14 @@ static void do_vb_irq(void *sptr) {
 	gime->horizontal.tHS_FP = gime->horizontal.tHS_RB + tRB;
 	gime->horizontal.npixels = gime->horizontal.tHS_LB;
 
-	event_queue_abs(&gime->hb_irq_event, gime->scanline_start + tHS_RB);
+	event_queue_abs(&gime->hb_begin_event, gime->scanline_start + tHS_RB);
+	event_queue_abs(&gime->hb_end_event, gime->scanline_start + tHS_FP);
 
 	gime->vertical.lcount++;
 
 	if (gime->scanline >= gime->vertical.lF) {
+		// Clear vertical border interrupt source
+		gime->VBORD = 0;
 		// FS falling edge
 		DELEGATE_CALL(gime->public.signal_fs, 0);
 		memset(gime->pixel_data, 0, sizeof(gime->pixel_data));
@@ -1244,8 +1275,8 @@ static void do_vb_irq(void *sptr) {
 	} else {
 		// Active area
 		if (gime->vertical.lcount >= gime->vertical.lAA) {
-			// Vertical border interrupt
-			SET_INTERRUPT(gime, INT_VBORD);
+			// Set vertical border interrupt source
+			gime->VBORD = 1;
 			memset(gime->pixel_data + gime->horizontal.tHS_LB, gime->border_colour, 888 - gime->horizontal.tHS_LB);
 			gime->vertical.lTB = 65535;  // continue to end of frame
 			gime->vertical.active_area = 0;
