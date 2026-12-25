@@ -868,6 +868,10 @@ void vo_render_set_cmp_phase(void *sptr, int value) {
 
 void vo_render_set_active_area(void *sptr, int x, int y, int w, int h) {
 	struct vo_render *vr = sptr;
+	if (h > vr->viewport.h)
+		h = vr->viewport.h;
+	if (y > vr->viewport.h)
+		y = 0;
 	vr->active_area.x = x;
 	vr->active_area.y = y;
 	vr->active_area.w = w;
