@@ -107,7 +107,7 @@ struct blkdev *bd_open(const char *name) {
 
 	case FILETYPE_JVC:
 		// 256 bytes per sector.  Bodged for now to allow attacking DSK
-		// images to WIP CoCoSDC.  TODO: consider movind general
+		// images to WIP CoCo SDC.  TODO: consider movind general
 		// support for floppy images here.
 		bd_set_sector_size(bdp, 256);
 		bdp->offset = bdp->filesize % 256;

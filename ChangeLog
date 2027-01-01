@@ -2,18 +2,18 @@
  * New DragonFX cartridge support [by Stewart Orchard]
  * MC6883, SAMx8: use video counter logic from recently-published prerelease
    SAM schematic
- * CoCoSDC: mount images listed in STARTUP.CFG and report mappings
- * CoCoSDC: SD-card directory and file operations for SDC Explorer
- * CoCoSDC: support SDC Explorer current-directory save/restore
- * CoCoSDC: directory/disk-set mounting and corrected SDC image metadata
+ * CoCo SDC: mount images listed in STARTUP.CFG and report mappings
+ * CoCo SDC: SD-card directory and file operations for SDC Explorer
+ * CoCo SDC: support SDC Explorer current-directory save/restore
+ * CoCo SDC: directory/disk-set mounting and corrected SDC image metadata
  * MPI: preserve complete selector register for SDC Explorer detection
  * SDC-2: RTC read/set commands and complete four-drive selection
- * CoCoSDC: snapshot media restore and safer block-device views
- * CoCoSDC: complete SDCX listing and disk-set state cleanup
- * CoCoSDC: 512-byte continuous stream reads, command-latch persistence
+ * CoCo SDC: snapshot media restore and safer block-device views
+ * CoCo SDC: complete SDCX listing and disk-set state cleanup
+ * CoCo SDC: 512-byte continuous stream reads, command-latch persistence
    and stream abort
- * CoCoSDC: retain version reply bytes after leaving command mode
- * CoCoSDC: 256-byte logical I/O for raw-mounted files
+ * CoCo SDC: retain version reply bytes after leaving command mode
+ * CoCo SDC: 256-byte logical I/O for raw-mounted files
 
 Version 1.13.1, Sun 15 Nov 2026
 
