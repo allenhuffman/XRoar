@@ -555,12 +555,16 @@ static char const * const default_config[] = {
 	"cart-desc 'IDE Interface for Dragon'",
 	"cart-type ide",
 	"cart-rom bsdos",
+	// CoCo SDC cartridge
+	"cart cocosdc",
+	"cart-desc 'CoCo SDC'",
+	"cart-type cocosdc",
+	// CoCo SDC-2 cartridge
+	"cart cocosdc2",
+	"cart-desc 'CoCo SDC-2'",
+	"cart-type cocosdc",
 #ifndef HAVE_WASM
 #ifdef WANT_EXPERIMENTAL
-	// CoCoSDC cartridge
-	"cart cocosdc",
-	"cart-desc 'CoCoSDC'",
-	"cart-type cocosdc",
 	// Ikon Ultra Drive cartridge
 	"cart ikon",
 	"cart-desc 'Ikon Ultra Drive cartridge'",
@@ -664,6 +668,8 @@ static char const * const default_config[] = {
 	// RSDOS
 	"romlist rsdos=disk11,disk10",
 	"romlist cp450=cp450dsk,@rsdos",
+	"romlist cocosdc=sdcdos,SDC-DOS",
+	"romlist cocosdc2=sdcdos2",
 	// Delta
 	"romlist delta=delta2,delta1a,delta19,delta,deltados,'Premier Micros - DeltaDOS'",
 #ifndef HAVE_WASM

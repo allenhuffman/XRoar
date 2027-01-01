@@ -135,6 +135,7 @@ xroar_SOURCES += \
 	dfx.c dfx_audio.c dfx_audio.h dfx_dds_lut_init.h \
 	dragondos.c \
 	gmc.c \
+	cocosdc.c \
 	ide.c ide.h \
 	idecart.c \
 	mooh.c \
@@ -149,7 +150,6 @@ xroar_SOURCES += \
 
 if EXPERIMENTAL
 xroar_SOURCES += \
-	cocosdc.c \
 	ikon.c
 endif
 endif

@@ -203,6 +203,9 @@ static uint8_t rsdos_read(struct cart *c, uint16_t A, bool P2, bool R2, uint8_t 
 	if (!P2) {
 		return D;
 	}
+	if ((A & 0xfff0) != 0xff40) {
+		return D;
+	}
 	if (A & 0x8) {
 		return wd279x_read(d->fdc, A);
 	}
@@ -226,6 +229,9 @@ static uint8_t rsdos_write(struct cart *c, uint16_t A, bool P2, bool R2, uint8_t
 		return D;
 	}
 	if (!P2) {
+		return D;
+	}
+	if ((A & 0xfff0) != 0xff40) {
 		return D;
 	}
 	if (A & 0x8) {

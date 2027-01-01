@@ -57,6 +57,7 @@ struct mpi {
 	struct cart cart;
 	bool is_race;
 	bool switch_enable;
+	uint8_t selector;
 	unsigned cts_route;
 	unsigned p2_route;
 	unsigned firq_state;
@@ -73,6 +74,7 @@ static const struct ser_struct ser_struct_mpi[] = {
 	SER_ID_STRUCT_ELEM(5, struct mpi, firq_state),
 	SER_ID_STRUCT_ELEM(6, struct mpi, nmi_state),
 	SER_ID_STRUCT_ELEM(7, struct mpi, halt_state),
+	SER_ID_STRUCT_ELEM(8, struct mpi, selector),
 };
 
 static const struct ser_struct_data mpi_ser_struct_data = {
@@ -274,6 +276,7 @@ static void debug_cart_name(const struct cart *c) {
 }
 
 static void select_slot(struct mpi *mpi, unsigned D) {
+	mpi->selector = D;
 	mpi->cts_route = (D >> 4) & 3;
 	mpi->p2_route = D & 3;
 	if (logging.level >= 2) {
@@ -300,7 +303,11 @@ static uint8_t mpi_read(struct cart *c, uint16_t A, bool P2, bool R2, uint8_t D)
 	mpi->cart.EXTMEM = 0;
 	if (!mpi->is_race) {
 		if (A == 0xff7f) {
-			return (mpi->cts_route << 4) | mpi->p2_route;
+			uint8_t routed = (mpi->cts_route << 4) | mpi->p2_route;
+			if ((mpi->selector & 0x33) != routed) {
+				mpi->selector = routed;
+			}
+			return mpi->selector;
 		}
 	} else {
 		if (A == 0xfeff) {

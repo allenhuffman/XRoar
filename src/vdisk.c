@@ -171,6 +171,10 @@ struct vdisk *vdisk_load(const char *filename) {
 	return NULL;
 }
 
+struct vdisk *vdisk_load_jvc_image(const char *filename) {
+	return vdisk_load_jvc(filename);
+}
+
 // Call a saver based on type of image.
 //
 // Similarly, this should clear the dirty flag, as RAM should now reflect the

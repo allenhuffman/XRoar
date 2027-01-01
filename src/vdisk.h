@@ -133,6 +133,7 @@ struct vdisk *vdisk_ref(struct vdisk *disk);
 void vdisk_unref(struct vdisk *disk);
 
 struct vdisk *vdisk_load(const char *filename);
+struct vdisk *vdisk_load_jvc_image(const char *filename);
 int vdisk_save(struct vdisk *disk);
 
 // These both return a pointer to the beginning of the specified track's IDAM
