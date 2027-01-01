@@ -555,13 +555,13 @@ static char const * const default_config[] = {
 	"cart-desc 'IDE Interface for Dragon'",
 	"cart-type ide",
 	"cart-rom bsdos",
-	// CoCo SDC cartridge
+	// CoCoSDC cartridge
 	"cart cocosdc",
-	"cart-desc 'CoCo SDC'",
+	"cart-desc 'CoCoSDC'",
 	"cart-type cocosdc",
-	// CoCo SDC-2 cartridge
+	// SDC-2 cartridge
 	"cart cocosdc2",
-	"cart-desc 'CoCo SDC-2'",
+	"cart-desc 'SDC-2'",
 	"cart-type cocosdc",
 #ifndef HAVE_WASM
 #ifdef WANT_EXPERIMENTAL

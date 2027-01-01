@@ -26,7 +26,7 @@ wide variety of platforms.  Emulated hardware includes:
      & Hachette Alice 4K.
    * Dragon Professional and Tandy Deluxe Colour Computer prototypes,
      both including the AY-3-891x sound chip.
-   * DragonDOS, Delta, RS-DOS, CoCo SDC and CoCo SDC-2 floppy disk
+   * DragonDOS, Delta, RS-DOS, CoCoSDC and SDC-2 floppy disk
      controller cartridges.  The emulator selects the CoCo or Dragon
      address convention from the attached machine.
    * Orchestra 90-CC stereo sound cartridge.
@@ -34,13 +34,13 @@ wide variety of platforms.  Emulated hardware includes:
    * Glenside IDE cartridge.
    * RAM expansions: NX32, MOOH, SAMx8 and iMMUnity.
 
-   The original CoCo SDC finds sdcdos.rom automatically, or accepts a ROM
-with '-cart cocosdc -cart-rom FILE'.  CoCo SDC-2 uses
+   The original CoCoSDC finds sdcdos.rom automatically, or accepts a ROM
+with '-cart cocosdc -cart-rom FILE'.  SDC-2 uses
 '-cart cocosdc2 -cart-rom FILE' and searches for sdcdos2.rom.  The ROM
-from the original CoCo SDC SETUP.DSK is not an SDC-2 ROM.
+from the original CoCoSDC SETUP.DSK is not an SDC-2 ROM.
 VHD files mounted with SDC logical-sector commands use XRoar's
 '-load-hd0' and '-load-hd1' slots rather than its floppy-drive slots.
-SD-card DSK/JVC/VDK/DMK images are mounted through the CoCo SDC command
+SD-card DSK/JVC/VDK/DMK images are mounted through the CoCoSDC command
 interface.  Set '-cart-opt sdc-dir=PATH' on the cartridge profile to
 identify the host directory representing the SD card.  If that directory
 contains STARTUP.CFG, XRoar reads its drive-to-filename entries and mounts
@@ -54,7 +54,7 @@ stream-read command used by media players is supported, including 8-bit or
 16-bit transfers, initial block offsets, command-based abort and stream access
 across brief command-latch changes.  Raw-mounted files use the controller's
 256-byte logical sector geometry independently of host block geometry.  Version
-reply bytes remain readable once after leaving command mode, as on the hardware.  The CoCo SDC next-disk button
+reply bytes remain readable once after leaving command mode, as on the hardware.  The CoCoSDC next-disk button
 does not yet have an XRoar UI binding.  SDC-2 four-drive commands and RTC
 read/set commands use the host clock, with RTC state retained in snapshots;
 an SDC-2 ROM is still required to boot SDC-DOS 2.  XRoar's
@@ -82,7 +82,7 @@ Recent changes
 
 Changes in version 1.14 include:
 
-   * Added CoCo SDC and SDC-2 cartridge emulation with automatic
+   * Added CoCoSDC and SDC-2 cartridge emulation with automatic
      CoCo/Dragon controller selection, FDC emulation and LBA sector I/O.
 
    * RAM dumps now include memory in expansions (e.g.  SAMx8 or

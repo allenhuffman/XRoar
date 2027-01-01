@@ -1,4 +1,4 @@
-/* CoCo SDC-2 cartridge.
+/* CoCoSDC and SDC-2 cartridge.
  *
  * Copyright 2026 Ciaran Anscomb
  *
@@ -14,8 +14,8 @@
 
 /* Sources:
  *
- * - CoCo SDC-2 User Guide
- * - CoCo SDC User Guide
+ * - SDC-2 User Guide
+ * - CoCoSDC User Guide
  */
 
 #include "top-config.h"
@@ -258,7 +258,7 @@ static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-// CoCoSDC part creation
+// CoCoSDC/SDC-2 part creation
 
 static struct part *cocosdc_allocate(void);
 static void cocosdc_initialise(struct part *p, void *options);
@@ -376,7 +376,7 @@ static const struct partdb_entry_funcs cocosdc_funcs = {
 	.is_a = dragon_cart_is_a,
 };
 
-const struct cart_partdb_entry cocosdc_part = { .partdb_entry = { .name = "cocosdc", .description = "Darren Atkinson | CoCo SDC / SDC-2", .funcs = &cocosdc_funcs }, .config_complete = cocosdc_config_complete };
+const struct cart_partdb_entry cocosdc_part = { .partdb_entry = { .name = "cocosdc", .description = "Darren Atkinson | CoCoSDC / SDC-2", .funcs = &cocosdc_funcs }, .config_complete = cocosdc_config_complete };
 
 static bool is_dragon_architecture(const char *architecture) {
 	return architecture && strncmp(architecture, "dragon", 6) == 0;
@@ -459,7 +459,7 @@ static bool cocosdc_finish(struct part *p) {
 		}
 	}
 
-	rombank_report(c->ROM, "cocosdc", sdc->sdc2 ? "SDC-2 ROM" : "CoCo SDC ROM");
+	rombank_report(c->ROM, "cocosdc", sdc->sdc2 ? "SDC-2 ROM" : "CoCoSDC ROM");
 	sdc->msgr_client_id = messenger_client_register();
 	ui_messenger_join_group(sdc->msgr_client_id, ui_tag_hd_filename,
 			MESSENGER_NOTIFY_DELEGATE(cocosdc_ui_set_hd_filename, sdc));
@@ -501,7 +501,7 @@ static void cocosdc_config_complete(struct cart_config *cc) {
 	}
 	if (!cc->description) {
 		cc->description = xstrdup(
-				strcmp(cc->name, "cocosdc2") == 0 ? "CoCo SDC-2" : "CoCo SDC");
+				strcmp(cc->name, "cocosdc2") == 0 ? "SDC-2" : "CoCoSDC");
 	}
 }
 
