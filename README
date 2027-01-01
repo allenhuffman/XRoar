@@ -84,6 +84,8 @@ Changes in version 1.14 include:
 
    * Added CoCo SDC and SDC-2 cartridge emulation with automatic
      CoCo/Dragon controller selection, FDC emulation and LBA sector I/O.
+     Supplementary implementation notes and SDC-2 RTC experiments are in
+     the separate development/ directory.
 
    * RAM dumps now include memory in expansions (e.g.  SAMx8 or
      iMMUnity).  This does not yet include cartridge-based expansions.

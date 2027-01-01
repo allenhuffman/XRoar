@@ -14,6 +14,7 @@
    and stream abort
  * CoCo SDC: retain version reply bytes after leaving command mode
  * CoCo SDC: 256-byte logical I/O for raw-mounted files
+ * Document CoCo SDC/SDC-2 development notes and SDC-2 RTC experiments
 
 Version 1.13.1, Sun 15 Nov 2026
 
