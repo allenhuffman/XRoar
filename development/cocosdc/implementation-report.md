@@ -105,7 +105,7 @@ cart cocosdc
 cart-desc "CoCo SDC"
 cart-type cocosdc
 
-cart cocosdc2
+cart sdc2
 cart-desc "SDC-2"
 cart-type cocosdc
 ```
@@ -118,7 +118,7 @@ Register default ROM searches:
 
 ```text
 romlist cocosdc=sdcdos,SDC-DOS
-romlist cocosdc2=sdcdos2
+romlist sdc2=sdcdos2
 ```
 
 Expected use:
@@ -153,7 +153,7 @@ cart cocosdc
 Populate controller ROM bank 0 during part finalisation:
 
 - Explicit `cart-rom` if supplied.
-- Otherwise `@cocosdc` or `@cocosdc2`.
+- Otherwise `@cocosdc` or `@sdc2`.
 
 Populate bank 1:
 
@@ -876,7 +876,7 @@ To move CoCo SDC from an experimental feature to normal availability:
 
 1. Add `cocosdc.c` to normal source lists.
 2. Register the `cocosdc_part` in the part database unconditionally for supported builds.
-3. Add default `cocosdc` and `cocosdc2` profiles.
+3. Add default `cocosdc` and `sdc2` profiles.
 4. Add ROM-list entries.
 5. Keep Ikon/other experimental devices behind their original build condition.
 6. Document the cart profiles and `sdc-dir`.

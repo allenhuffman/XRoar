@@ -395,7 +395,8 @@ static const struct partdb_entry_funcs cocosdc_funcs = {
 	.is_a = dragon_cart_is_a,
 };
 
-const struct cart_partdb_entry cocosdc_part = { .partdb_entry = { .name = "cocosdc", .description = "Darren Atkinson | CoCo SDC / SDC-2", .funcs = &cocosdc_funcs }, .config_complete = cocosdc_config_complete };
+const struct cart_partdb_entry cocosdc_part = { .partdb_entry = { .name = "cocosdc", .description = "Darren Atkinson | CoCo SDC", .funcs = &cocosdc_funcs }, .config_complete = cocosdc_config_complete };
+const struct cart_partdb_entry sdc2_part = { .partdb_entry = { .name = "sdc2", .description = "Darren Atkinson | SDC-2", .funcs = &cocosdc_funcs }, .config_complete = cocosdc_config_complete };
 
 static bool is_dragon_architecture(const char *architecture) {
 	return architecture && strncmp(architecture, "dragon", 6) == 0;
@@ -422,7 +423,7 @@ static void cocosdc_initialise(struct part *p, void *options) {
 
 	cart_rom_initialise(p, options);
 	xconfig_parse_list_struct(&cocosdc_option_set, cc->opts, sdc);
-	sdc->sdc2 = strcmp(cc->name, "cocosdc2") == 0;
+	sdc->sdc2 = strcmp(p->partdb->name, "sdc2") == 0;
 	sdc->dragon_addressing = is_dragon_architecture(
 			xroar.machine_config ? xroar.machine_config->architecture : NULL);
 
@@ -462,7 +463,7 @@ static bool cocosdc_finish(struct part *p) {
 	if (cc->rom) {
 		load_rom_slot(c->ROM, 0, cc->rom);
 	} else {
-		load_rom_slot(c->ROM, 0, sdc->sdc2 ? "@cocosdc2" : "@cocosdc");
+		load_rom_slot(c->ROM, 0, sdc->sdc2 ? "@sdc2" : "@cocosdc");
 	}
 	if (cc->rom2) {
 		load_rom_slot(c->ROM, 1, cc->rom2);
@@ -520,11 +521,11 @@ static void cocosdc_free(struct part *p) {
 static void cocosdc_config_complete(struct cart_config *cc) {
 	if (!cc->rom_dfn && !cc->rom) {
 		cc->rom = xstrdup(
-				strcmp(cc->name, "cocosdc2") == 0 ? "@cocosdc2" : "@cocosdc");
+				cc->type && strcmp(cc->type, "sdc2") == 0 ? "@sdc2" : "@cocosdc");
 	}
 	if (!cc->description) {
 		cc->description = xstrdup(
-				strcmp(cc->name, "cocosdc2") == 0 ? "SDC-2" : "CoCo SDC");
+				cc->type && strcmp(cc->type, "sdc2") == 0 ? "SDC-2" : "CoCo SDC");
 	}
 }
 

@@ -560,9 +560,9 @@ static char const * const default_config[] = {
 	"cart-desc 'CoCo SDC'",
 	"cart-type cocosdc",
 	// SDC-2 cartridge
-	"cart cocosdc2",
+	"cart sdc2",
 	"cart-desc 'SDC-2'",
-	"cart-type cocosdc",
+	"cart-type sdc2",
 #ifndef HAVE_WASM
 #ifdef WANT_EXPERIMENTAL
 	// Ikon Ultra Drive cartridge
@@ -669,7 +669,7 @@ static char const * const default_config[] = {
 	"romlist rsdos=disk11,disk10",
 	"romlist cp450=cp450dsk,@rsdos",
 	"romlist cocosdc=sdcdos,SDC-DOS",
-	"romlist cocosdc2=sdcdos2",
+	"romlist sdc2=sdcdos2",
 	// Delta
 	"romlist delta=delta2,delta1a,delta19,delta,deltados,'Premier Micros - DeltaDOS'",
 #ifndef HAVE_WASM

@@ -36,7 +36,7 @@ wide variety of platforms.  Emulated hardware includes:
 
    The original CoCo SDC finds sdcdos.rom automatically, or accepts a ROM
 with '-cart cocosdc -cart-rom FILE'.  SDC-2 uses
-'-cart cocosdc2 -cart-rom FILE' and searches for sdcdos2.rom.  The ROM
+'-cart sdc2 -cart-rom FILE' and searches for sdcdos2.rom.  The ROM
 from the original CoCo SDC SETUP.DSK is not an SDC-2 ROM.
 VHD files mounted with SDC logical-sector commands use XRoar's
 '-load-hd0' and '-load-hd1' slots rather than its floppy-drive slots.

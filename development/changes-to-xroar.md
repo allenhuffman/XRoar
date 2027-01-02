@@ -56,10 +56,10 @@ This is required for `cart-type cocosdc` to resolve to the new implementation.
 Adds built-in cartridge and ROM configuration:
 
 - `cart cocosdc` with the description `CoCo SDC`.
-- `cart cocosdc2` with the description `SDC-2`.
+- `cart sdc2` with the description `SDC-2`.
 - `cart-type cocosdc` for both profiles.
 - `romlist cocosdc=sdcdos,SDC-DOS`.
-- `romlist cocosdc2=sdcdos2`.
+- `romlist sdc2=sdcdos2`.
 
 This makes the cartridge selectable without requiring users to define a
 complete custom profile.
