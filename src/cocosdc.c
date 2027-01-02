@@ -486,6 +486,9 @@ static bool cocosdc_finish(struct part *p) {
 
 static void cocosdc_free(struct part *p) {
 	struct cocosdc *sdc = (struct cocosdc *)p;
+	// Detach first: cocosdc_detach() disconnects the vdrive
+	// interface and FDC, so both must still be valid.
+	cart_rom_free(p);
 	for (unsigned i = 0; i < 4; i++) {
 		if (sdc->vdrive_interface && sdc->blockdev_fdc_view[i] ==
 		    vdrive_disk_in_drive(sdc->vdrive_interface, i)) {
@@ -505,7 +508,6 @@ static void cocosdc_free(struct part *p) {
 	free(sdc->card_dir);
 	free(sdc->card_cwd);
 	free(sdc->directory_records);
-	cart_rom_free(p);
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
