@@ -257,6 +257,8 @@ static uint8_t cocosdc_delete_path(struct cocosdc *sdc, const char *path);
 static uint8_t cocosdc_rename_path(struct cocosdc *sdc, const char *oldpath,
 		const char *newpath);
 static void cocosdc_load_startup_config(struct cocosdc *sdc);
+static void cocosdc_mount_ui_hd(struct cocosdc *sdc, unsigned drive,
+		const char *filename);
 static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		unsigned drive, const char *path);
 
@@ -544,10 +546,22 @@ static void cocosdc_reset(struct cart *c, bool hard) {
 		sdc->directory_position = 0;
 		// Like the real controller at power-on, start with
 		// nothing mounted except what STARTUP.CFG names.
+		// Explicit UI hard-disk mounts (-load-hd) are host
+		// configuration, not controller state, so they are
+		// reapplied afterwards and win over STARTUP.CFG.
+		char *ui_hd_filename[4];
 		for (unsigned i = 0; i < 4; i++) {
+			ui_hd_filename[i] = sdc->ui_hd_filename[i];
+			sdc->ui_hd_filename[i] = NULL;
 			(void)cocosdc_mount_image(sdc, i, "", 0);
 		}
 		cocosdc_load_startup_config(sdc);
+		for (unsigned i = 0; i < 4; i++) {
+			if (ui_hd_filename[i]) {
+				cocosdc_mount_ui_hd(sdc, i, ui_hd_filename[i]);
+				free(ui_hd_filename[i]);
+			}
+		}
 	}
 	sdc->drq_flag = sdc->intrq_flag = 0;
 	sdc->latch_old = -1;
@@ -596,30 +610,17 @@ static bool cocosdc_file_in_use(struct cocosdc *sdc, unsigned drive,
 	return 0;
 }
 
-static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
-	struct cocosdc *sdc = sptr;
-	struct ui_state_message *uimsg = smsg;
-	assert(tag == ui_tag_hd_filename);
-	int drive = uimsg->value;
-	if (drive < 0 || drive >= (sdc->sdc2 ? 4 : 2)) {
-		return;
-	}
-	if (!uimsg->data && !sdc->ui_hd_filename[drive] &&
-	    sdc->mounted_path[drive]) {
-		// Empty generic HD state (e.g. replayed after cartridge
-		// insertion) must not eject a guest or STARTUP.CFG mount.
-		return;
-	}
-	if (uimsg->data &&
-	    cocosdc_file_in_use(sdc, drive, (const char *)uimsg->data)) {
+static void cocosdc_mount_ui_hd(struct cocosdc *sdc, unsigned drive,
+		const char *filename) {
+	if (filename && cocosdc_file_in_use(sdc, drive, filename)) {
 		LOG_MOD_WARN("cocosdc",
 				"%s already in use in another drive\n",
-				(const char *)uimsg->data);
+				filename);
 		return;
 	}
 	struct blkdev *bd = NULL;
-	if (uimsg->data) {
-		bd = bd_open((const char *)uimsg->data);
+	if (filename) {
+		bd = bd_open(filename);
 		if (!bd) {
 			return;
 		}
@@ -639,14 +640,29 @@ static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
 		vdrive_insert_disk(sdc->vdrive_interface, drive, view);
 		vdisk_unref(view);
 	}
-	cocosdc_set_mounted_name(sdc, drive,
-			bd ? (const char *)uimsg->data : NULL);
+	cocosdc_set_mounted_name(sdc, drive, bd ? filename : NULL);
 	free(sdc->mounted_path[drive]);
 	sdc->mounted_path[drive] = NULL;
 	free(sdc->ui_hd_filename[drive]);
-	sdc->ui_hd_filename[drive] = bd ?
-		xstrdup((const char *)uimsg->data) : NULL;
+	sdc->ui_hd_filename[drive] = bd ? xstrdup(filename) : NULL;
 	sdc->raw_mount[drive] = 0;
+}
+
+static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
+	struct cocosdc *sdc = sptr;
+	struct ui_state_message *uimsg = smsg;
+	assert(tag == ui_tag_hd_filename);
+	int drive = uimsg->value;
+	if (drive < 0 || drive >= (sdc->sdc2 ? 4 : 2)) {
+		return;
+	}
+	if (!uimsg->data && !sdc->ui_hd_filename[drive] &&
+	    sdc->mounted_path[drive]) {
+		// Empty generic HD state (e.g. replayed after cartridge
+		// insertion) must not eject a guest or STARTUP.CFG mount.
+		return;
+	}
+	cocosdc_mount_ui_hd(sdc, drive, (const char *)uimsg->data);
 }
 
 static struct vdisk *cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc,

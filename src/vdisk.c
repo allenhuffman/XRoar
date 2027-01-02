@@ -184,19 +184,17 @@ int vdisk_save(struct vdisk *disk) {
 	if (!disk) {
 		return -1;
 	}
-	if (!disk->filename) {
-		LOG_MOD_WARN("vdisk", "attempting to save with no filename\n");
-		return -1;
-	}
 	if (!disk->dirty) {
-		LOG_MOD_DEBUG(3, "vdisk", "%s: unmodified; not saving\n", disk->filename);
 		// Disk not modified, so success:
 		return 0;
 	}
 	if (!disk->write_back) {
-		LOG_MOD_DEBUG(1, "vdisk", "%s: write-back disabled; not saving\n", disk->filename);
 		// This is the requested behaviour, so success:
 		return 0;
+	}
+	if (!disk->filename) {
+		LOG_MOD_WARN("vdisk", "attempting to save with no filename\n");
+		return -1;
 	}
 
 	int i;
