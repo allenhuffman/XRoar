@@ -1406,8 +1406,14 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 
 	bool ok;
 	int filetype = xroar_filetype_by_ext(filename);
+	bool large_dsk = 0;
+	if (filetype == FILETYPE_JVC && stat(filename, &st) == 0) {
+		large_dsk = st.st_size > 80 * 2 * 18 * 256 &&
+			st.st_size % 256 == 0;
+	}
 	if (raw || filetype == FILETYPE_VHD ||
-	    filetype == FILETYPE_IDE || filetype == FILETYPE_IMG) {
+	    filetype == FILETYPE_IDE || filetype == FILETYPE_IMG ||
+	    large_dsk) {
 		sdc->blockdev[drive] = bd_open(filename);
 		ok = sdc->blockdev[drive] != NULL;
 		if (ok && !raw) {

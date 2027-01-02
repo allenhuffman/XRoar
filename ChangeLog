@@ -14,6 +14,7 @@
    and stream abort
  * CoCo SDC: retain version reply bytes after leaving command mode
  * CoCo SDC: 256-byte logical I/O for raw-mounted files
+ * CoCo SDC: mount large sector-aligned DSK files as block images
  * Document CoCo SDC/SDC-2 development notes and SDC-2 RTC experiments
  * Document required XRoar core integration changes
 

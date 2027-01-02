@@ -41,7 +41,8 @@ from the original CoCo SDC SETUP.DSK is not an SDC-2 ROM.
 VHD files mounted with SDC logical-sector commands use XRoar's
 '-load-hd0' and '-load-hd1' slots rather than its floppy-drive slots.
 SD-card DSK/JVC/VDK/DMK images are mounted through the CoCo SDC command
-interface.  Set '-cart-opt sdc-dir=PATH' on the cartridge profile to
+interface.  Large, sector-aligned DSK files are treated as 256-byte LBA
+images rather than floppy disks.  Set '-cart-opt sdc-dir=PATH' on the cartridge profile to
 identify the host directory representing the SD card.  If that directory
 contains STARTUP.CFG, XRoar reads its drive-to-filename entries and mounts
 those images before SDC-DOS starts.  Names are matched case-insensitively,
