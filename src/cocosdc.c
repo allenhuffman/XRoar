@@ -2360,6 +2360,49 @@ static void command_finish_write(struct cocosdc *sdc) {
 	command_done(sdc);
 }
 
+// Real host file size and FAT-style attribute byte for the
+// image mounted in a drive: $10 directory, $04 SDF, $02
+// hidden, $01 locked (read-only).  Returns 0 if no mounted
+// file can be stat'ed.
+
+static bool cocosdc_mounted_file_info(struct cocosdc *sdc, unsigned drive,
+		uint32_t *size_out, uint8_t *attr_out) {
+	sds filename = NULL;
+	if (sdc->ui_hd_filename[drive]) {
+		filename = sdsnew(sdc->ui_hd_filename[drive]);
+	} else if (sdc->mounted_path[drive] && *sdc->mounted_path[drive]) {
+		filename = cocosdc_card_filename(sdc,
+				sdc->mounted_path[drive]);
+	}
+	if (!filename) {
+		return 0;
+	}
+	struct stat st;
+	bool ok = stat(filename, &st) == 0;
+	if (ok) {
+		*size_out = (uint32_t)st.st_size;
+		uint8_t attr = 0;
+		if (S_ISDIR(st.st_mode)) {
+			attr |= 0x10;
+		}
+		const char *leaf = strrchr(filename, '/');
+		leaf = leaf ? leaf + 1 : filename;
+		const char *dot = strrchr(leaf, '.');
+		if (dot && c_strcasecmp(dot, ".sdf") == 0) {
+			attr |= 0x04;
+		}
+		if (*leaf == '.') {
+			attr |= 0x02;
+		}
+		if (!(st.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH))) {
+			attr |= 0x01;
+		}
+		*attr_out = attr;
+	}
+	sdsfree(filename);
+	return ok;
+}
+
 static void command_extended(struct cocosdc *sdc, uint8_t command) {
 	unsigned drive = command & 0x03;
 	if (!sdc->sdc2) {
@@ -2415,11 +2458,10 @@ static void command_extended(struct cocosdc *sdc, uint8_t command) {
 			sdc->buffer[11] = 0x10;
 			sdc->status = COCOSDC_STATUS_BUSY | COCOSDC_STATUS_READY;
 		} else {
+			// At the card root the name record is zeroed
+			// and status bits 4 and 7 are set.
 			sdc->status = COCOSDC_STATUS_FAILED |
 				COCOSDC_STATUS_NOT_FOUND;
-			sdc->phase = COCOSDC_PHASE_IDLE;
-			sdc->buffer_position = sdc->buffer_length = 0;
-			return;
 		}
 		sdc->phase = COCOSDC_PHASE_DATA_OUT;
 		sdc->buffer_position = 0;
@@ -2437,8 +2479,13 @@ static void command_extended(struct cocosdc *sdc, uint8_t command) {
 	if (sdc->param[0] == 'I') {
 		memset(sdc->buffer, 0, 256);
 		memset(sdc->buffer, ' ', 11);
-		uint32_t size;
-		if (sdc->blockdev[drive]) {
+		uint32_t size = 0;
+		uint8_t attr = 0;
+		bool have_file_info = cocosdc_mounted_file_info(sdc, drive,
+							&size, &attr);
+		if (have_file_info) {
+			// Real file size, including any header.
+		} else if (sdc->blockdev[drive]) {
 			size = (uint32_t)bd_num_sectors(sdc->blockdev[drive]) * 256;
 		} else {
 			struct vdisk *disk = sdc->vdrive_interface ?
@@ -2475,6 +2522,7 @@ static void command_extended(struct cocosdc *sdc, uint8_t command) {
 		LOG_MOD_DEBUG(2, "cocosdc",
 				"image info drive %u: %.8s.%.3s\n",
 				drive, (char *)sdc->buffer, (char *)sdc->buffer + 8);
+		sdc->buffer[11] = attr;
 		sdc->buffer[28] = size;
 		sdc->buffer[29] = size >> 8;
 		sdc->buffer[30] = size >> 16;
@@ -2486,6 +2534,17 @@ static void command_extended(struct cocosdc *sdc, uint8_t command) {
 		return;
 	}
 	if (sdc->param[0] == 'Q') {
+		uint32_t file_size;
+		uint8_t file_attr;
+		if (cocosdc_mounted_file_info(sdc, drive, &file_size,
+					      &file_attr)) {
+			uint32_t sectors = file_size / 256;
+			sdc->param[0] = sectors >> 16;
+			sdc->param[1] = sectors >> 8;
+			sdc->param[2] = sectors;
+			command_done(sdc);
+			return;
+		}
 		if (sdc->blockdev[drive]) {
 			uint32_t sectors = bd_num_sectors(sdc->blockdev[drive]);
 			sdc->param[0] = sectors >> 16;
