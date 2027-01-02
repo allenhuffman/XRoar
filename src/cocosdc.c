@@ -241,7 +241,7 @@ static uint8_t command_data_read(struct cocosdc *sdc, unsigned data_reg);
 static bool command_stream_block(struct cocosdc *sdc);
 static sds cocosdc_card_filename(struct cocosdc *sdc, const char *leaf);
 static sds cocosdc_card_path(struct cocosdc *sdc, const char *path);
-static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
+static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		const char *leaf, bool raw);
 static void cocosdc_set_mounted_name(struct cocosdc *sdc, unsigned drive,
 		const char *leaf);
@@ -1325,7 +1325,7 @@ static sds cocosdc_card_filename(struct cocosdc *sdc, const char *leaf) {
 	return filename;
 }
 
-static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
+static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		const char *leaf, bool raw) {
 	if (!*leaf) {
 		if (sdc->vdrive_interface) {
@@ -1343,19 +1343,19 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		free(sdc->disk_set_dir[drive]);
 		sdc->disk_set_dir[drive] = NULL;
 		sdc->disk_set_number[drive] = 0;
-		return 1;
+		return 0;
 	}
 	char *disk_set_dir = NULL;
 	unsigned disk_set_number = 0;
 
 	sds filename = cocosdc_card_filename(sdc, leaf);
 	if (!filename) {
-		return 0;
+		return COCOSDC_STATUS_NOT_FOUND;
 	}
 	sds guest_path = cocosdc_card_path(sdc, leaf);
 	if (!guest_path) {
 		sdsfree(filename);
-		return 0;
+		return COCOSDC_STATUS_NOT_FOUND;
 	}
 
 	struct stat st;
@@ -1364,7 +1364,7 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		if (!dir) {
 			sdsfree(guest_path);
 			sdsfree(filename);
-			return 0;
+			return COCOSDC_STATUS_NOT_FOUND;
 		}
 		char *first = NULL;
 		unsigned first_number = 10;
@@ -1388,7 +1388,7 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		if (!first) {
 			sdsfree(guest_path);
 			sdsfree(filename);
-			return 0;
+			return COCOSDC_STATUS_NOT_FOUND;
 		}
 		if (sdslen(guest_path) &&
 		    guest_path[sdslen(guest_path) - 1] != '/') {
@@ -1403,13 +1403,27 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 			free(first);
 			sdsfree(guest_path);
 			sdsfree(filename);
-			return 0;
+			return COCOSDC_STATUS_NOT_FOUND;
 		}
 		sdsfree(filename);
 		filename = selected_filename;
 		free(first);
 		disk_set_dir = xstrdup(leaf);
 		disk_set_number = first_number;
+	}
+
+	for (unsigned other = 0; other < 4; other++) {
+		const char *mounted = sdc->mounted_path[other];
+		if (other != drive && mounted && *mounted == '/' &&
+		    c_strcasecmp(mounted + 1, guest_path) == 0) {
+			LOG_MOD_DEBUG(2, "cocosdc",
+					"mount rejected, %s already in use in drive %u\n",
+					guest_path, other);
+			free(disk_set_dir);
+			sdsfree(guest_path);
+			sdsfree(filename);
+			return COCOSDC_STATUS_IN_USE;
+		}
 	}
 
 	struct blkdev *bd = NULL;
@@ -1447,7 +1461,7 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		free(disk_set_dir);
 		sdsfree(guest_path);
 		sdsfree(filename);
-		return 0;
+		return COCOSDC_STATUS_NOT_FOUND;
 	}
 	if (sdc->vdrive_interface) {
 		vdrive_eject_disk(sdc->vdrive_interface, drive);
@@ -1478,7 +1492,7 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 	sdc->disk_set_number[drive] = disk_set_number;
 	sdsfree(guest_path);
 	sdsfree(filename);
-	return 1;
+	return 0;
 }
 
 static void cocosdc_set_mounted_name(struct cocosdc *sdc, unsigned drive,
@@ -1571,7 +1585,7 @@ static bool cocosdc_mount_disk_set_number(struct cocosdc *sdc,
 	free(match);
 	sdsfree(directory);
 	char *saved_dir = xstrdup(sdc->disk_set_dir[drive]);
-	bool ok = cocosdc_mount_image(sdc, drive, path, 0);
+	bool ok = cocosdc_mount_image(sdc, drive, path, 0) == 0;
 	sdsfree(path);
 	if (ok) {
 		sdc->disk_set_dir[drive] = saved_dir;
@@ -1582,10 +1596,10 @@ static bool cocosdc_mount_disk_set_number(struct cocosdc *sdc,
 	return ok;
 }
 
-static bool command_mount_image(struct cocosdc *sdc) {
+static uint8_t command_mount_image(struct cocosdc *sdc) {
 	unsigned drive = sdc->command & (sdc->sdc2 ? 3 : 1);
 	if (sdc->buffer[1] != ':') {
-		return 0;
+		return COCOSDC_STATUS_NOT_FOUND;
 	}
 
 	bool raw = sdc->buffer[0] == 'm';
@@ -1906,8 +1920,9 @@ static uint8_t cocosdc_rename_path(struct cocosdc *sdc, const char *oldpath,
 
 static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		unsigned drive, const char *path) {
-	if (cocosdc_mount_image(sdc, drive, path, 0)) {
-		return 0;
+	uint8_t status = cocosdc_mount_image(sdc, drive, path, 0);
+	if (status != COCOSDC_STATUS_NOT_FOUND) {
+		return status;
 	}
 	if (sdc->param[0] || sdc->param[1] || sdc->param[2]) {
 		return COCOSDC_STATUS_HARDWARE;
@@ -1942,8 +1957,8 @@ static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		return COCOSDC_STATUS_HARDWARE;
 	}
 	sdsfree(filename);
-	return cocosdc_mount_image(sdc, drive, path, 0) ?
-		0 : COCOSDC_STATUS_HARDWARE;
+	status = cocosdc_mount_image(sdc, drive, path, 0);
+	return status;
 }
 
 static char *cocosdc_trim(char *s) {
@@ -2032,7 +2047,7 @@ static void cocosdc_load_startup_config(struct cocosdc *sdc) {
 					filename, line_number);
 			continue;
 		}
-		if (cocosdc_mount_image(sdc, drive, leaf, 0)) {
+		if (cocosdc_mount_image(sdc, drive, leaf, 0) == 0) {
 			LOG_MOD_DEBUG(1, "cocosdc",
 					"startup drive %u mounted from %s\n",
 					drive, leaf);
@@ -2106,7 +2121,12 @@ static void command_finish_write(struct cocosdc *sdc) {
 			ok = 1;
 		} else if (sdc->buffer[1] == ':' &&
 			   (sdc->buffer[0] == 'M' || sdc->buffer[0] == 'm')) {
-			ok = command_mount_image(sdc);
+			uint8_t status = command_mount_image(sdc);
+			if (status) {
+				command_fail(sdc, status);
+				return;
+			}
+			ok = 1;
 		}
 		if (ok) {
 			command_done(sdc);
