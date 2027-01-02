@@ -1408,7 +1408,10 @@ static void command_read_sector(struct cocosdc *sdc, uint8_t command) {
 		single_sided = (command & 0x02) != 0;
 	}
 	if (sdc->blockdev[drive]) {
-		cocosdc_flush_fdc_view(sdc, drive);
+		if (!cocosdc_flush_fdc_view(sdc, drive)) {
+			command_fail(sdc, COCOSDC_STATUS_HARDWARE);
+			return;
+		}
 		LOG_MOD_DEBUG(2, "cocosdc",
 				"read drive %u lsn $%06x from block device\n",
 				drive, command_lsn(sdc));
@@ -2118,6 +2121,11 @@ static bool cocosdc_set_current_directory(struct cocosdc *sdc, const char *path)
 
 static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *path) {
 	char *request = xstrdup(path);
+	for (char *c = request; *c; c++) {
+		if (*c == '\\') {
+			*c = '/';
+		}
+	}
 	char *pattern = strrchr(request, '/');
 	char *directory;
 	if (pattern) {
@@ -2128,7 +2136,7 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 		directory = "";
 	}
 	sds filename = cocosdc_card_filename(sdc,
-			*directory ? directory : (*path == '/' ? "/" : "."));
+			*directory ? directory : (*request == '/' ? "/" : "."));
 	DIR *dir = filename ? opendir(filename) : NULL;
 	if (!dir) {
 		sdsfree(filename);
@@ -2141,7 +2149,12 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 	sdc->directory_count = 0;
 	sdc->directory_position = 0;
 
-	if (sdc->card_cwd && *sdc->card_cwd) {
+	sds listed = cocosdc_card_path(sdc,
+			*directory ? directory : (*request == '/' ? "/" : "."));
+	bool parent_entry = listed && *listed &&
+		(strcmp(pattern, "*") == 0 || strcmp(pattern, "*.*") == 0);
+	sdsfree(listed);
+	if (parent_entry) {
 		uint8_t *records = realloc(sdc->directory_records,
 				16 * (sdc->directory_count + 1));
 		if (!records) {
@@ -2189,7 +2202,8 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 		cocosdc_format_directory_record(
 				records + 16 * sdc->directory_count++,
 				de->d_name, S_ISDIR(st.st_mode) != 0,
-				(uint32_t)st.st_size, write_protected);
+				st.st_size > 0xffffffff ? 0xffffffff :
+					(uint32_t)st.st_size, write_protected);
 	}
 	closedir(dir);
 	sdsfree(filename);
@@ -2583,7 +2597,10 @@ static void command_finish_write(struct cocosdc *sdc) {
 		single_sided = (sdc->command & 0x02) != 0;
 	}
 	if (sdc->blockdev[drive]) {
-		cocosdc_flush_fdc_view(sdc, drive);
+		if (!cocosdc_flush_fdc_view(sdc, drive)) {
+			command_fail(sdc, COCOSDC_STATUS_HARDWARE);
+			return;
+		}
 		bool ok = sdc->raw_mount[drive] ?
 			command_write_raw_sector(sdc, drive) :
 			cocosdc_bd_write_logical(sdc->blockdev[drive],
