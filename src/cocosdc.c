@@ -67,6 +67,7 @@
 #define COCOSDC_STATUS_FAILED (0x80)
 
 #define COCOSDC_COMMAND_MODE (0x43)
+#define COCOSDC_COMMAND_MODE_DRAGON (0x0b)
 enum cocosdc_phase {
 	COCOSDC_PHASE_IDLE,
 	COCOSDC_PHASE_DATA_IN,
@@ -905,7 +906,9 @@ static uint8_t cocosdc_read(struct cart *c, uint16_t A, bool P2, bool R2, uint8_
 		return D;
 	}
 
-	unsigned reg = A & 0x0f;
+	// Both CPLDs ignore A2, so FF44-FF4F mirror FF40-FF4B
+	// (MAME coco_sdc, from CPLD programmer dumps).
+	unsigned reg = A & 0x0b;
 	unsigned latch = latch_register(sdc);
 	if (reg == latch + 3) {
 		return sdc->flash_data & 0x60;
@@ -939,7 +942,9 @@ static uint8_t cocosdc_write(struct cart *c, uint16_t A, bool P2, bool R2, uint8
 		return D;
 	}
 
-	unsigned reg = A & 0x0f;
+	// Both CPLDs ignore A2, so FF44-FF4F mirror FF40-FF4B
+	// (MAME coco_sdc, from CPLD programmer dumps).
+	unsigned reg = A & 0x0b;
 	unsigned latch = latch_register(sdc);
 	if (reg == latch) {
 		latch_write(sdc, D);
@@ -1021,7 +1026,10 @@ static void cocosdc_connect_vdrive(struct cocosdc *sdc) {
 
 static void latch_write(struct cocosdc *sdc, unsigned D) {
 	bool was_command_mode = sdc->command_mode;
-	sdc->command_mode = D == COCOSDC_COMMAND_MODE;
+	// SDCX writes 0x0b to the Dragon control latch for command
+	// mode, 0x43 on CoCo.
+	sdc->command_mode = D == (sdc->dragon_addressing ?
+			COCOSDC_COMMAND_MODE_DRAGON : COCOSDC_COMMAND_MODE);
 	if (was_command_mode != sdc->command_mode) {
 		LOG_MOD_DEBUG(2, "cocosdc", "%s command mode\n",
 				sdc->command_mode ? "enter" : "leave");
