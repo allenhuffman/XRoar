@@ -120,6 +120,7 @@ struct cocosdc {
 	struct vdisk *blockdev_fdc_view[4];
 	char *mounted_name[4];
 	char *mounted_path[4];
+	char *ui_hd_filename[4];
 	bool raw_mount[4];
 	int msgr_client_id;
 };
@@ -482,6 +483,7 @@ static void cocosdc_free(struct part *p) {
 		}
 		free(sdc->mounted_name[i]);
 		free(sdc->mounted_path[i]);
+		free(sdc->ui_hd_filename[i]);
 		free(sdc->disk_set_dir[i]);
 	}
 	free(sdc->directory_pattern);
@@ -543,12 +545,53 @@ static void cocosdc_detach(struct cart *c) {
 	cart_rom_detach(c);
 }
 
+static bool cocosdc_same_file(const char *a, const char *b) {
+	struct stat sta, stb;
+	if (!a || !b || stat(a, &sta) != 0 || stat(b, &stb) != 0) {
+		return 0;
+	}
+	if (sta.st_ino && stb.st_ino) {
+		return sta.st_dev == stb.st_dev && sta.st_ino == stb.st_ino;
+	}
+	return c_strcasecmp(a, b) == 0;
+}
+
+static bool cocosdc_file_in_use(struct cocosdc *sdc, unsigned drive,
+		const char *filename) {
+	for (unsigned other = 0; other < 4; other++) {
+		if (other == drive) {
+			continue;
+		}
+		if (cocosdc_same_file(filename, sdc->ui_hd_filename[other])) {
+			return 1;
+		}
+		const char *mounted = sdc->mounted_path[other];
+		if (mounted && *mounted) {
+			sds other_filename = cocosdc_card_filename(sdc, mounted);
+			bool same = other_filename &&
+				cocosdc_same_file(filename, other_filename);
+			sdsfree(other_filename);
+			if (same) {
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
 static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
 	struct cocosdc *sdc = sptr;
 	struct ui_state_message *uimsg = smsg;
 	assert(tag == ui_tag_hd_filename);
 	int drive = uimsg->value;
 	if (drive < 0 || drive >= (sdc->sdc2 ? 4 : 2)) {
+		return;
+	}
+	if (uimsg->data &&
+	    cocosdc_file_in_use(sdc, drive, (const char *)uimsg->data)) {
+		LOG_MOD_WARN("cocosdc",
+				"%s already in use in another drive\n",
+				(const char *)uimsg->data);
 		return;
 	}
 	struct blkdev *bd = NULL;
@@ -577,6 +620,9 @@ static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
 			bd ? (const char *)uimsg->data : NULL);
 	free(sdc->mounted_path[drive]);
 	sdc->mounted_path[drive] = NULL;
+	free(sdc->ui_hd_filename[drive]);
+	sdc->ui_hd_filename[drive] = bd ?
+		xstrdup((const char *)uimsg->data) : NULL;
 	sdc->raw_mount[drive] = 0;
 }
 
@@ -1339,6 +1385,8 @@ static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		cocosdc_set_mounted_name(sdc, drive, NULL);
 		free(sdc->mounted_path[drive]);
 		sdc->mounted_path[drive] = NULL;
+		free(sdc->ui_hd_filename[drive]);
+		sdc->ui_hd_filename[drive] = NULL;
 		sdc->raw_mount[drive] = 0;
 		free(sdc->disk_set_dir[drive]);
 		sdc->disk_set_dir[drive] = NULL;
@@ -1426,6 +1474,16 @@ static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		}
 	}
 
+	if (cocosdc_file_in_use(sdc, drive, filename)) {
+		LOG_MOD_DEBUG(2, "cocosdc",
+				"mount rejected, %s already in use in another drive\n",
+				guest_path);
+		free(disk_set_dir);
+		sdsfree(guest_path);
+		sdsfree(filename);
+		return COCOSDC_STATUS_IN_USE;
+	}
+
 	struct blkdev *bd = NULL;
 	struct vdisk *disk = NULL;
 	struct vdisk *view = NULL;
@@ -1485,6 +1543,8 @@ static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 	absolute_path = sdscatsds(absolute_path, guest_path);
 	free(sdc->mounted_path[drive]);
 	sdc->mounted_path[drive] = xstrdup(absolute_path);
+	free(sdc->ui_hd_filename[drive]);
+	sdc->ui_hd_filename[drive] = NULL;
 	sdsfree(absolute_path);
 	sdc->raw_mount[drive] = raw;
 	free(sdc->disk_set_dir[drive]);
@@ -1878,6 +1938,15 @@ static bool cocosdc_path_in_use(struct cocosdc *sdc, const char *path) {
 			 mounted[1 + length] == '/');
 	}
 	sdsfree(relative);
+	if (!in_use) {
+		sds filename = cocosdc_card_filename(sdc, path);
+		for (unsigned drive = 0; filename && drive < 4 && !in_use;
+		     drive++) {
+			in_use = cocosdc_same_file(filename,
+					sdc->ui_hd_filename[drive]);
+		}
+		sdsfree(filename);
+	}
 	return in_use;
 }
 
