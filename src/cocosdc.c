@@ -2126,6 +2126,8 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 			*c = '/';
 		}
 	}
+	bool absolute_request = *request == '/';
+	char *normalized = xstrdup(request);
 	char *pattern = strrchr(request, '/');
 	char *directory;
 	if (pattern) {
@@ -2136,10 +2138,11 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 		directory = "";
 	}
 	sds filename = cocosdc_card_filename(sdc,
-			*directory ? directory : (*request == '/' ? "/" : "."));
+			*directory ? directory : (absolute_request ? "/" : "."));
 	DIR *dir = filename ? opendir(filename) : NULL;
 	if (!dir) {
 		sdsfree(filename);
+		free(normalized);
 		free(request);
 		return 0;
 	}
@@ -2150,7 +2153,7 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 	sdc->directory_position = 0;
 
 	sds listed = cocosdc_card_path(sdc,
-			*directory ? directory : (*request == '/' ? "/" : "."));
+			*directory ? directory : (absolute_request ? "/" : "."));
 	bool parent_entry = listed && *listed &&
 		(strcmp(pattern, "*") == 0 || strcmp(pattern, "*.*") == 0);
 	sdsfree(listed);
@@ -2160,6 +2163,7 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 		if (!records) {
 			closedir(dir);
 			sdsfree(filename);
+			free(normalized);
 			free(request);
 			return 0;
 		}
@@ -2218,16 +2222,18 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 		// Store the pattern absolutely so snapshot restore does
 		// not replay it against a different current directory.
 		sds absolute = sdsnew("/");
-		if (*path != '/' && sdc->card_cwd && *sdc->card_cwd) {
+		if (!absolute_request && sdc->card_cwd && *sdc->card_cwd) {
 			absolute = sdscat(absolute, sdc->card_cwd);
 			absolute = sdscat(absolute, "/");
 		}
-		absolute = sdscat(absolute, *path == '/' ? path + 1 : path);
+		absolute = sdscat(absolute,
+				absolute_request ? normalized + 1 : normalized);
 		char *pattern_copy = xstrdup(absolute);
 		sdsfree(absolute);
 		free(sdc->directory_pattern);
 		sdc->directory_pattern = pattern_copy;
 	}
+	free(normalized);
 	return ok;
 }
 
@@ -2667,7 +2673,8 @@ static bool cocosdc_mounted_file_info(struct cocosdc *sdc, unsigned drive,
 	struct stat st;
 	bool ok = stat(filename, &st) == 0;
 	if (ok) {
-		*size_out = (uint32_t)st.st_size;
+		*size_out = st.st_size > 0xffffffff ? 0xffffffff :
+			(uint32_t)st.st_size;
 		uint8_t attr = 0;
 		if (S_ISDIR(st.st_mode)) {
 			attr |= 0x10;
