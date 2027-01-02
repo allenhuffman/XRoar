@@ -1661,6 +1661,12 @@ static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 			sdsfree(filename);
 			return COCOSDC_STATUS_NOT_FOUND;
 		}
+		// Remember the set folder absolutely: next-disk must not
+		// resolve against whatever directory is current later.
+		sds set_dir = sdsnew("/");
+		set_dir = sdscatsds(set_dir, guest_path);
+		disk_set_dir = xstrdup(set_dir);
+		sdsfree(set_dir);
 		if (sdslen(guest_path) &&
 		    guest_path[sdslen(guest_path) - 1] != '/') {
 			guest_path = sdscat(guest_path, "/");
@@ -1679,7 +1685,6 @@ static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		sdsfree(filename);
 		filename = selected_filename;
 		free(first);
-		disk_set_dir = xstrdup(leaf);
 		disk_set_number = first_number;
 	}
 
@@ -1862,7 +1867,7 @@ static bool cocosdc_mount_disk_set_number(struct cocosdc *sdc,
 		return 0;
 	}
 
-	sds path = sdsnew("/");
+	sds path = sdsnew(sdc->disk_set_dir[drive][0] == '/' ? "" : "/");
 	path = sdscatsds(path, directory = sdsnew(sdc->disk_set_dir[drive]));
 	path = sdscat(path, "/");
 	path = sdscat(path, match);
@@ -1992,7 +1997,8 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 		pattern = request;
 		directory = "";
 	}
-	sds filename = cocosdc_card_filename(sdc, *directory ? directory : ".");
+	sds filename = cocosdc_card_filename(sdc,
+			*directory ? directory : (*path == '/' ? "/" : "."));
 	DIR *dir = filename ? opendir(filename) : NULL;
 	if (!dir) {
 		sdsfree(filename);
@@ -2065,7 +2071,16 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 		sdc->directory_listing = 0;
 	} else {
 		sdc->directory_listing = 1;
-		char *pattern_copy = xstrdup(path);
+		// Store the pattern absolutely so snapshot restore does
+		// not replay it against a different current directory.
+		sds absolute = sdsnew("/");
+		if (*path != '/' && sdc->card_cwd && *sdc->card_cwd) {
+			absolute = sdscat(absolute, sdc->card_cwd);
+			absolute = sdscat(absolute, "/");
+		}
+		absolute = sdscat(absolute, *path == '/' ? path + 1 : path);
+		char *pattern_copy = xstrdup(absolute);
+		sdsfree(absolute);
 		free(sdc->directory_pattern);
 		sdc->directory_pattern = pattern_copy;
 	}
