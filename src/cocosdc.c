@@ -221,7 +221,8 @@ static void cocosdc_reset(struct cart *c, bool hard);
 static void cocosdc_detach(struct cart *c);
 static void cocosdc_connect_vdrive(struct cocosdc *sdc);
 static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg);
-static bool cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc, unsigned drive);
+static struct vdisk *cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc,
+		unsigned drive, struct blkdev *bd);
 static void command_rtc(struct cocosdc *sdc, uint8_t command);
 
 /* Handle signals from WD279x */
@@ -550,48 +551,53 @@ static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
 	if (drive < 0 || drive >= (sdc->sdc2 ? 4 : 2)) {
 		return;
 	}
+	struct blkdev *bd = NULL;
+	if (uimsg->data) {
+		bd = bd_open((const char *)uimsg->data);
+		if (!bd) {
+			return;
+		}
+	}
+	struct vdisk *view = bd ?
+		cocosdc_make_blockdev_fdc_view(sdc, drive, bd) : NULL;
 	if (sdc->blockdev[drive]) {
 		bd_close(sdc->blockdev[drive]);
 	}
-	sdc->blockdev[drive] = NULL;
+	sdc->blockdev[drive] = bd;
 	if (sdc->vdrive_interface && sdc->blockdev_fdc_view[drive] ==
 	    vdrive_disk_in_drive(sdc->vdrive_interface, drive)) {
 		vdrive_eject_disk(sdc->vdrive_interface, drive);
 	}
-	sdc->blockdev_fdc_view[drive] = NULL;
-	cocosdc_set_mounted_name(sdc, drive, NULL);
+	sdc->blockdev_fdc_view[drive] = view;
+	if (view) {
+		vdrive_insert_disk(sdc->vdrive_interface, drive, view);
+		vdisk_unref(view);
+	}
+	cocosdc_set_mounted_name(sdc, drive,
+			bd ? (const char *)uimsg->data : NULL);
 	free(sdc->mounted_path[drive]);
 	sdc->mounted_path[drive] = NULL;
 	sdc->raw_mount[drive] = 0;
-	if (uimsg->data) {
-		sdc->blockdev[drive] = bd_open((const char *)uimsg->data);
-	}
-	if (!sdc->blockdev[drive]) {
-		return;
-	}
-	cocosdc_set_mounted_name(sdc, drive, (const char *)uimsg->data);
-	cocosdc_connect_vdrive(sdc);
-	(void)cocosdc_make_blockdev_fdc_view(sdc, drive);
 }
 
-static bool cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc, unsigned drive) {
-	if (!sdc->blockdev[drive] ||
-	    bd_sector_size(sdc->blockdev[drive]) != 256) {
-		return 0;
+static struct vdisk *cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc,
+		unsigned drive, struct blkdev *bd) {
+	if (!bd || bd_sector_size(bd) != 256) {
+		return NULL;
 	}
 	cocosdc_connect_vdrive(sdc);
 
 	struct vdisk *disk = vdisk_new(VDISK_TRACK_LENGTH_DD300);
 	struct vdisk_ctx *ctx = vdisk_ctx_new(disk);
 	bool ok = ctx && vdisk_format_disk(ctx, 1, 80, 1, 18, 1, 1);
-	uint64_t num_sectors = bd_num_sectors(sdc->blockdev[drive]);
+	uint64_t num_sectors = bd_num_sectors(bd);
 	unsigned copy_sectors = num_sectors < 80 * 18 ?
 		(unsigned)num_sectors : 80 * 18;
 	for (unsigned lsn = 0; ok && lsn < copy_sectors; lsn++) {
 		unsigned cyl = lsn / 18;
 		unsigned sector = (lsn % 18) + 1;
 		uint8_t data[256];
-		ok = bd_read_lsn(sdc->blockdev[drive], lsn, data, sizeof(data)) &&
+		ok = bd_read_lsn(bd, lsn, data, sizeof(data)) &&
 			vdisk_write_sector(ctx, cyl, 0, sector, sizeof(data), data);
 	}
 	if (ctx) {
@@ -599,15 +605,12 @@ static bool cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc, unsigned drive) 
 	}
 	if (!ok) {
 		vdisk_unref(disk);
-		return 0;
+		return NULL;
 	}
 	disk->write_protect = 1;
 	disk->write_back = 0;
-	vdrive_insert_disk(sdc->vdrive_interface, drive, disk);
-	sdc->blockdev_fdc_view[drive] = disk;
-	vdisk_unref(disk);
 	LOG_MOD_DEBUG(2, "cocosdc", "FDC view drive %u: 80 tracks, 18 sectors\n", drive);
-	return 1;
+	return disk;
 }
 
 static bool in_coco_sdc_region(uint16_t address) {
@@ -903,8 +906,11 @@ static bool command_write_raw_sector(struct cocosdc *sdc, unsigned drive) {
 	if (!f) {
 		return 0;
 	}
+	struct stat st;
 	off_t offset = (off_t)command_lsn(sdc) * 256;
-	bool ok = offset >= 0 && fseeko(f, offset, SEEK_SET) == 0 &&
+	bool ok = offset >= 0 && fstat(fileno(f), &st) == 0 &&
+		offset + 256 <= st.st_size &&
+		fseeko(f, offset, SEEK_SET) == 0 &&
 		fwrite(sdc->buffer, 1, 256, f) == 256 &&
 		fflush(f) == 0;
 	fclose(f);
@@ -1088,6 +1094,7 @@ static void command_read_sector(struct cocosdc *sdc, uint8_t command) {
 		bool ok = sdc->raw_mount[drive] ?
 			command_read_raw_sector(sdc, drive) :
 			(bd_sector_size(sdc->blockdev[drive]) == 256 &&
+			 command_lsn(sdc) < bd_num_sectors(sdc->blockdev[drive]) &&
 			 bd_read_lsn(sdc->blockdev[drive], command_lsn(sdc),
 				     sdc->buffer, 256));
 		if (!ok) {
@@ -1320,24 +1327,26 @@ static sds cocosdc_card_filename(struct cocosdc *sdc, const char *leaf) {
 
 static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		const char *leaf, bool raw) {
-	if (sdc->vdrive_interface) {
-		vdrive_eject_disk(sdc->vdrive_interface, drive);
-	}
-	if (sdc->blockdev[drive]) {
-		bd_close(sdc->blockdev[drive]);
-		sdc->blockdev[drive] = NULL;
-	}
-	sdc->blockdev_fdc_view[drive] = NULL;
-	cocosdc_set_mounted_name(sdc, drive, NULL);
-	free(sdc->mounted_path[drive]);
-	sdc->mounted_path[drive] = NULL;
-	sdc->raw_mount[drive] = 0;
-	free(sdc->disk_set_dir[drive]);
-	sdc->disk_set_dir[drive] = NULL;
-	sdc->disk_set_number[drive] = 0;
 	if (!*leaf) {
+		if (sdc->vdrive_interface) {
+			vdrive_eject_disk(sdc->vdrive_interface, drive);
+		}
+		if (sdc->blockdev[drive]) {
+			bd_close(sdc->blockdev[drive]);
+			sdc->blockdev[drive] = NULL;
+		}
+		sdc->blockdev_fdc_view[drive] = NULL;
+		cocosdc_set_mounted_name(sdc, drive, NULL);
+		free(sdc->mounted_path[drive]);
+		sdc->mounted_path[drive] = NULL;
+		sdc->raw_mount[drive] = 0;
+		free(sdc->disk_set_dir[drive]);
+		sdc->disk_set_dir[drive] = NULL;
+		sdc->disk_set_number[drive] = 0;
 		return 1;
 	}
+	char *disk_set_dir = NULL;
+	unsigned disk_set_number = 0;
 
 	sds filename = cocosdc_card_filename(sdc, leaf);
 	if (!filename) {
@@ -1399,12 +1408,13 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		sdsfree(filename);
 		filename = selected_filename;
 		free(first);
-		sdc->disk_set_dir[drive] = xstrdup(leaf);
-		sdc->disk_set_number[drive] = first_number;
-		leaf = sdc->disk_set_dir[drive];
+		disk_set_dir = xstrdup(leaf);
+		disk_set_number = first_number;
 	}
 
-	bool ok;
+	struct blkdev *bd = NULL;
+	struct vdisk *disk = NULL;
+	struct vdisk *view = NULL;
 	int filetype = xroar_filetype_by_ext(filename);
 	bool large_dsk = 0;
 	if (filetype == FILETYPE_JVC && stat(filename, &st) == 0) {
@@ -1414,18 +1424,17 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 	if (raw || filetype == FILETYPE_VHD ||
 	    filetype == FILETYPE_IDE || filetype == FILETYPE_IMG ||
 	    large_dsk) {
-		sdc->blockdev[drive] = bd_open(filename);
-		ok = sdc->blockdev[drive] != NULL;
-		if (ok && !raw) {
-			ok = cocosdc_make_blockdev_fdc_view(sdc, drive);
-			if (!ok) {
-				bd_close(sdc->blockdev[drive]);
-				sdc->blockdev[drive] = NULL;
+		bd = bd_open(filename);
+		if (bd && !raw) {
+			view = cocosdc_make_blockdev_fdc_view(sdc, drive, bd);
+			if (!view) {
+				bd_close(bd);
+				bd = NULL;
 			}
 		}
 	} else {
 		cocosdc_connect_vdrive(sdc);
-		struct vdisk *disk = vdisk_load(filename);
+		disk = vdisk_load(filename);
 		if (!disk && filetype == FILETYPE_UNKNOWN) {
 			struct stat st;
 			if (stat(filename, &st) == 0 && st.st_size >= 82944 &&
@@ -1433,24 +1442,43 @@ static bool cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 				disk = vdisk_load_jvc_image(filename);
 			}
 		}
-		ok = disk != NULL;
-		if (disk) {
-			vdrive_insert_disk(sdc->vdrive_interface, drive, disk);
-			vdisk_unref(disk);
-		}
 	}
-	if (ok) {
-		const char *slash = strrchr(filename, '/');
-		cocosdc_set_mounted_name(sdc, drive, slash ? slash + 1 : filename);
-		sds absolute_path = sdsnew("/");
-		absolute_path = sdscatsds(absolute_path, guest_path);
-		sdc->mounted_path[drive] = xstrdup(absolute_path);
-		sdsfree(absolute_path);
-		sdc->raw_mount[drive] = raw;
+	if (!bd && !disk) {
+		free(disk_set_dir);
+		sdsfree(guest_path);
+		sdsfree(filename);
+		return 0;
 	}
+	if (sdc->vdrive_interface) {
+		vdrive_eject_disk(sdc->vdrive_interface, drive);
+	}
+	if (sdc->blockdev[drive]) {
+		bd_close(sdc->blockdev[drive]);
+	}
+	sdc->blockdev[drive] = bd;
+	sdc->blockdev_fdc_view[drive] = view;
+	if (view) {
+		vdrive_insert_disk(sdc->vdrive_interface, drive, view);
+		vdisk_unref(view);
+	}
+	if (disk) {
+		vdrive_insert_disk(sdc->vdrive_interface, drive, disk);
+		vdisk_unref(disk);
+	}
+	const char *slash = strrchr(filename, '/');
+	cocosdc_set_mounted_name(sdc, drive, slash ? slash + 1 : filename);
+	sds absolute_path = sdsnew("/");
+	absolute_path = sdscatsds(absolute_path, guest_path);
+	free(sdc->mounted_path[drive]);
+	sdc->mounted_path[drive] = xstrdup(absolute_path);
+	sdsfree(absolute_path);
+	sdc->raw_mount[drive] = raw;
+	free(sdc->disk_set_dir[drive]);
+	sdc->disk_set_dir[drive] = disk_set_dir;
+	sdc->disk_set_number[drive] = disk_set_number;
 	sdsfree(guest_path);
 	sdsfree(filename);
-	return ok;
+	return 1;
 }
 
 static void cocosdc_set_mounted_name(struct cocosdc *sdc, unsigned drive,
@@ -1567,36 +1595,28 @@ static bool command_mount_image(struct cocosdc *sdc) {
 }
 
 static bool cocosdc_wildcard_match(const char *pattern, const char *name) {
-	while (*pattern) {
+	const char *star_pattern = NULL;
+	const char *star_name = NULL;
+	while (*name) {
 		if (*pattern == '*') {
-			do {
-				pattern++;
-			} while (*pattern == '*');
-			if (!*pattern) {
-				return 1;
-			}
-			while (*name) {
-				if (cocosdc_wildcard_match(pattern, name)) {
-					return 1;
-				}
-				name++;
-			}
-			return 0;
-		}
-		if (*pattern == '?' && !*name) {
-			return 0;
-		}
-		if (*pattern != '?' &&
-		    tolower((unsigned char)*pattern) !=
-		    tolower((unsigned char)*name)) {
-			return 0;
-		}
-		pattern++;
-		if (*name) {
+			star_pattern = ++pattern;
+			star_name = name;
+		} else if (*pattern == '?' ||
+			   tolower((unsigned char)*pattern) ==
+			   tolower((unsigned char)*name)) {
+			pattern++;
 			name++;
+		} else if (star_pattern) {
+			pattern = star_pattern;
+			name = ++star_name;
+		} else {
+			return 0;
 		}
 	}
-	return !*name;
+	while (*pattern == '*') {
+		pattern++;
+	}
+	return !*pattern;
 }
 
 static void cocosdc_format_directory_record(uint8_t record[16],
@@ -1687,7 +1707,7 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 	sdc->directory_count = 0;
 	sdc->directory_position = 0;
 
-	if (*sdc->card_cwd) {
+	if (sdc->card_cwd && *sdc->card_cwd) {
 		uint8_t *records = realloc(sdc->directory_records,
 				16 * (sdc->directory_count + 1));
 		if (!records) {
@@ -1756,6 +1776,10 @@ static bool cocosdc_start_directory_listing(struct cocosdc *sdc, const char *pat
 
 static bool cocosdc_write_directory_page(struct cocosdc *sdc) {
 	memset(sdc->buffer, 0, 256);
+	if (!sdc->directory_records ||
+	    sdc->directory_position > sdc->directory_count) {
+		sdc->directory_position = sdc->directory_count;
+	}
 	unsigned count = sdc->directory_count - sdc->directory_position;
 	if (count > 16) {
 		count = 16;
@@ -1822,7 +1846,31 @@ static uint8_t cocosdc_create_directory(struct cocosdc *sdc, const char *path) {
 	return ok ? 0 : COCOSDC_STATUS_HARDWARE;
 }
 
+static bool cocosdc_path_in_use(struct cocosdc *sdc, const char *path) {
+	sds relative = cocosdc_card_path(sdc, path);
+	if (!relative || !*relative) {
+		sdsfree(relative);
+		return 1;
+	}
+	bool in_use = 0;
+	for (unsigned drive = 0; drive < 4 && !in_use; drive++) {
+		const char *mounted = sdc->mounted_path[drive];
+		if (!mounted || *mounted != '/') {
+			continue;
+		}
+		size_t length = sdslen(relative);
+		in_use = c_strncasecmp(mounted + 1, relative, length) == 0 &&
+			(mounted[1 + length] == 0 ||
+			 mounted[1 + length] == '/');
+	}
+	sdsfree(relative);
+	return in_use;
+}
+
 static uint8_t cocosdc_delete_path(struct cocosdc *sdc, const char *path) {
+	if (cocosdc_path_in_use(sdc, path)) {
+		return COCOSDC_STATUS_IN_USE;
+	}
 	sds filename = cocosdc_card_filename(sdc, path);
 	if (!filename) {
 		return COCOSDC_STATUS_NOT_FOUND;
@@ -1834,6 +1882,9 @@ static uint8_t cocosdc_delete_path(struct cocosdc *sdc, const char *path) {
 
 static uint8_t cocosdc_rename_path(struct cocosdc *sdc, const char *oldpath,
 		const char *newpath) {
+	if (cocosdc_path_in_use(sdc, oldpath)) {
+		return COCOSDC_STATUS_IN_USE;
+	}
 	sds old_filename = cocosdc_card_filename(sdc, oldpath);
 	sds new_filename = cocosdc_new_card_filename(sdc, newpath);
 	if (!old_filename || !new_filename) {
@@ -1862,9 +1913,19 @@ static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		return COCOSDC_STATUS_HARDWARE;
 	}
 
+	sds existing = cocosdc_card_filename(sdc, path);
+	if (existing) {
+		sdsfree(existing);
+		return COCOSDC_STATUS_IN_USE;
+	}
 	sds filename = cocosdc_new_card_filename(sdc, path);
 	if (!filename) {
 		return COCOSDC_STATUS_NOT_FOUND;
+	}
+	struct stat st;
+	if (stat(filename, &st) == 0) {
+		sdsfree(filename);
+		return COCOSDC_STATUS_IN_USE;
 	}
 	FILE *f = fopen(filename, "wb");
 	bool ok = f != NULL;
@@ -2067,6 +2128,7 @@ static void command_finish_write(struct cocosdc *sdc) {
 		bool ok = sdc->raw_mount[drive] ?
 			command_write_raw_sector(sdc, drive) :
 			(bd_sector_size(sdc->blockdev[drive]) == 256 &&
+			 command_lsn(sdc) < bd_num_sectors(sdc->blockdev[drive]) &&
 			 bd_write_lsn(sdc->blockdev[drive], command_lsn(sdc),
 				      sdc->buffer, 256));
 		if (!ok) {
@@ -2382,6 +2444,12 @@ static uint8_t command_read(struct cocosdc *sdc, unsigned reg) {
 }
 
 static void command_data_write(struct cocosdc *sdc, unsigned data_reg, uint8_t value) {
+	if (sdc->buffer_length > sizeof(sdc->buffer)) {
+		sdc->buffer_length = sizeof(sdc->buffer);
+	}
+	if (sdc->buffer_position > sdc->buffer_length) {
+		sdc->buffer_position = sdc->buffer_length;
+	}
 	if (sdc->eight_bit_transfer && data_reg == 0) {
 		return;
 	}
@@ -2395,6 +2463,12 @@ static void command_data_write(struct cocosdc *sdc, unsigned data_reg, uint8_t v
 
 static uint8_t command_data_read(struct cocosdc *sdc, unsigned data_reg) {
 	uint8_t value = 0;
+	if (sdc->buffer_length > sizeof(sdc->buffer)) {
+		sdc->buffer_length = sizeof(sdc->buffer);
+	}
+	if (sdc->buffer_position > sdc->buffer_length) {
+		sdc->buffer_position = sdc->buffer_length;
+	}
 	if (sdc->eight_bit_transfer && data_reg == 0) {
 		return sdc->buffer_position ? sdc->buffer[sdc->buffer_position - 1] : 0;
 	}
