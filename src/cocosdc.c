@@ -275,7 +275,7 @@ static uint8_t cocosdc_rename_path(struct cocosdc *sdc, const char *oldpath,
 static void cocosdc_load_startup_config(struct cocosdc *sdc);
 static void cocosdc_mount_ui_hd(struct cocosdc *sdc, unsigned drive,
 		const char *filename);
-static void cocosdc_flush_fdc_view(struct cocosdc *sdc, unsigned drive);
+static bool cocosdc_flush_fdc_view(struct cocosdc *sdc, unsigned drive);
 static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		unsigned drive, const char *path);
 
@@ -813,15 +813,19 @@ static bool cocosdc_bd_write_logical(struct blkdev *bd, uint32_t lsn,
 	if (lsn >= cocosdc_bd_logical_sectors(bd)) {
 		return 0;
 	}
+	bool ok;
 	if (bd_sector_size(bd) == 256) {
-		return bd_write_lsn(bd, lsn, buffer, 256);
+		ok = bd_write_lsn(bd, lsn, buffer, 256);
+	} else {
+		uint8_t sector[512];
+		if (!bd_read_lsn(bd, lsn / 2, sector, sizeof(sector))) {
+			return 0;
+		}
+		memcpy(sector + (lsn & 1) * 256, buffer, 256);
+		ok = bd_write_lsn(bd, lsn / 2, sector, sizeof(sector));
 	}
-	uint8_t sector[512];
-	if (!bd_read_lsn(bd, lsn / 2, sector, sizeof(sector))) {
-		return 0;
-	}
-	memcpy(sector + (lsn & 1) * 256, buffer, 256);
-	return bd_write_lsn(bd, lsn / 2, sector, sizeof(sector));
+	// Report physical write failure now, not at a later flush.
+	return ok && fflush(bd->fd) == 0;
 }
 
 static struct vdisk *cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc,
@@ -868,15 +872,15 @@ static struct vdisk *cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc,
 // before command-mode access to the same image, so the two
 // views cannot disagree.
 
-static void cocosdc_flush_fdc_view(struct cocosdc *sdc, unsigned drive) {
+static bool cocosdc_flush_fdc_view(struct cocosdc *sdc, unsigned drive) {
 	struct vdisk *view = sdc->blockdev_fdc_view[drive];
 	struct blkdev *bd = sdc->blockdev[drive];
 	if (!view || !bd || !view->dirty) {
-		return;
+		return 1;
 	}
 	struct vdisk_ctx *ctx = vdisk_ctx_new(view);
 	if (!ctx) {
-		return;
+		return 0;
 	}
 	uint64_t num_sectors = bd_num_sectors(bd);
 	unsigned flush_sectors = num_sectors < 80 * 18 ?
@@ -910,6 +914,7 @@ static void cocosdc_flush_fdc_view(struct cocosdc *sdc, unsigned drive) {
 				"drive %u: could not write back FDC view\n",
 				drive);
 	}
+	return ok;
 }
 
 static bool in_coco_sdc_region(uint16_t address) {
@@ -1174,11 +1179,12 @@ static bool command_stream_block(struct cocosdc *sdc) {
 	if (sdc->stream_final || !sdc->mounted_file[drive]) {
 		return 0;
 	}
-	cocosdc_flush_fdc_view(sdc, drive);
-	if (sdc->blockdev[drive]) {
-		// Command-mode writes through the block device are
-		// buffered too; make them visible to the stream.
-		(void)fflush(sdc->blockdev[drive]->fd);
+	if (!cocosdc_flush_fdc_view(sdc, drive) ||
+	    (sdc->blockdev[drive] &&
+	     fflush(sdc->blockdev[drive]->fd) != 0)) {
+		// Do not present stale bytes as a successful stream.
+		command_fail(sdc, COCOSDC_STATUS_HARDWARE);
+		return 0;
 	}
 	FILE *f = sdc->mounted_file[drive];
 
