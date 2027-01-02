@@ -529,6 +529,16 @@ static void cocosdc_config_complete(struct cart_config *cc) {
 	}
 }
 
+// Drive every output line this cartridge can assert back to false.
+// Machine reset clears CPU state, but a cartridge reset or detach on
+// its own, MPI per-slot masks, and CoCo 3 GIME IL0 are not covered
+// by that, so deassert explicitly through our own delegates only.
+static void cocosdc_deassert_signals(struct cocosdc *sdc) {
+	DELEGATE_CALL((&sdc->cart)->signal_nmi, 0);
+	DELEGATE_CALL((&sdc->cart)->signal_firq, 0);
+	DELEGATE_CALL((&sdc->cart)->signal_halt, 0);
+}
+
 static void cocosdc_reset(struct cart *c, bool hard) {
 	struct cocosdc *sdc = (struct cocosdc *)c;
 	cart_rom_reset(c, hard);
@@ -575,10 +585,12 @@ static void cocosdc_reset(struct cart *c, bool hard) {
 	sdc->latch_old = -1;
 	sdc->latch_drive_select = -1;
 	latch_write(sdc, 0);
+	cocosdc_deassert_signals(sdc);
 }
 
 static void cocosdc_detach(struct cart *c) {
 	struct cocosdc *sdc = (struct cocosdc *)c;
+	cocosdc_deassert_signals(sdc);
 	vdrive_disconnect(sdc->vdrive_interface);
 	wd279x_disconnect(sdc->fdc);
 	cart_rom_detach(c);
