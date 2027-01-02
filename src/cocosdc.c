@@ -871,7 +871,9 @@ static uint8_t cocosdc_write(struct cart *c, uint16_t A, bool P2, bool R2, uint8
 				command_write(sdc, D);
 			} else if (sdc->phase == COCOSDC_PHASE_DATA_IN && creg >= 2) {
 				command_data_write(sdc, creg - 2, D);
-			} else {
+			} else if (sdc->phase == COCOSDC_PHASE_IDLE) {
+				// Parameters latch at command issue; writes
+				// during a transfer cannot retarget it.
 				sdc->param[creg - 1] = D;
 			}
 		} else {
@@ -942,6 +944,15 @@ static void latch_write(struct cocosdc *sdc, unsigned D) {
 			sdc->status = 0;
 		}
 		return;
+	}
+	if (was_command_mode && !sdc->stream_active &&
+	    sdc->phase != COCOSDC_PHASE_IDLE) {
+		// Leaving command mode abandons an incomplete ordinary
+		// transfer.  A completed VERSION reply and an active
+		// stream both survive the exit.
+		sdc->phase = COCOSDC_PHASE_IDLE;
+		sdc->status = 0;
+		sdc->buffer_position = sdc->buffer_length = 0;
 	}
 
 	unsigned drive = 0;
