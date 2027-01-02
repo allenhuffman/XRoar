@@ -897,6 +897,12 @@ static void cocosdc_flush_fdc_view(struct cocosdc *sdc, unsigned drive) {
 		}
 	}
 	vdisk_ctx_free(ctx);
+	// Block-device writes are buffered; flush so other handles
+	// on the same file, notably the retained stream handle,
+	// see the write-back before dirty is cleared.
+	if (ok && fflush(bd->fd) != 0) {
+		ok = 0;
+	}
 	if (ok) {
 		view->dirty = 0;
 	} else {
@@ -1169,6 +1175,11 @@ static bool command_stream_block(struct cocosdc *sdc) {
 		return 0;
 	}
 	cocosdc_flush_fdc_view(sdc, drive);
+	if (sdc->blockdev[drive]) {
+		// Command-mode writes through the block device are
+		// buffered too; make them visible to the stream.
+		(void)fflush(sdc->blockdev[drive]->fd);
+	}
 	FILE *f = sdc->mounted_file[drive];
 
 	off_t offset = (off_t)sdc->stream_block * 512;
