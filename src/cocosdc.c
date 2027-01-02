@@ -98,6 +98,7 @@ struct cocosdc {
 	unsigned latch_old;
 	unsigned latch_drive_select;
 	bool latch_density;
+	bool vdrive_ready;
 	bool latch_nmi_enable;
 	bool drq_flag;
 	bool intrq_flag;
@@ -839,6 +840,24 @@ static uint8_t cocosdc_write(struct cart *c, uint16_t A, bool P2, bool R2, uint8
 	return D;
 }
 
+// READY follows valid drive selection and mounted media.
+// On original SDC, selections 2 and 3 deselect the controller
+// so another MPI cartridge can service the access.  Whether
+// the motor bit also gates READY is unconfirmed on hardware,
+// so it does not gate here.
+
+static void cocosdc_update_ready(struct cocosdc *sdc) {
+	unsigned drive_count = sdc->sdc2 ? 4 : 2;
+	bool selected = sdc->latch_drive_select < drive_count;
+	wd279x_ready(sdc->fdc, selected && sdc->vdrive_ready);
+}
+
+static void cocosdc_vdrive_ready(void *sptr, bool state) {
+	struct cocosdc *sdc = sptr;
+	sdc->vdrive_ready = state;
+	cocosdc_update_ready(sdc);
+}
+
 static void cocosdc_connect_vdrive(struct cocosdc *sdc) {
 	if (sdc->vdrive_interface) {
 		return;
@@ -862,11 +881,12 @@ static void cocosdc_connect_vdrive(struct cocosdc *sdc) {
 	if (sdc->dragon_addressing) {
 		sdc->fdc->set_sso = DELEGATE_AS1(void, unsigned, sdc->vdrive_interface->set_sso, sdc->vdrive_interface);
 	}
+	sdc->vdrive_interface->ready = DELEGATE_AS1(void, bool, cocosdc_vdrive_ready, sdc);
 	sdc->vdrive_interface->tr00 = DELEGATE_AS1(void, bool, wd279x_tr00, sdc->fdc);
 	sdc->vdrive_interface->index_pulse = DELEGATE_AS1(void, bool, wd279x_index_pulse, sdc->fdc);
 	sdc->vdrive_interface->write_protect = DELEGATE_AS1(void, bool, wd279x_write_protect, sdc->fdc);
 	wd279x_update_connection(sdc->fdc);
-	wd279x_ready(sdc->fdc, 1);
+	cocosdc_update_ready(sdc);
 }
 
 static void latch_write(struct cocosdc *sdc, unsigned D) {
@@ -903,10 +923,6 @@ static void latch_write(struct cocosdc *sdc, unsigned D) {
 		}
 		single_density = (latch_value & 0x20) != 0;
 	}
-	if (!sdc->sdc2) {
-		drive &= 1;
-	}
-
 	if (D != sdc->latch_old) {
 		LOG_MOD_DEBUG(2, "cocosdc", "floppy latch: drive %u, density %s\n",
 				drive, single_density ? "single" : "double");
@@ -916,13 +932,14 @@ static void latch_write(struct cocosdc *sdc, unsigned D) {
 	sdc->latch_drive_select = drive;
 	sdc->latch_density = single_density;
 	wd279x_set_dden(sdc->fdc, !single_density);
-	if (sdc->vdrive_interface) {
+	if (sdc->vdrive_interface && drive < (sdc->sdc2 ? 4u : 2u)) {
 		sdc->vdrive_interface->set_drive(sdc->vdrive_interface, drive);
 		if (!sdc->dragon_addressing) {
 			sdc->vdrive_interface->set_sso(sdc->vdrive_interface,
 					drive == 3 ? 0 : (latch_value & 0x40) ? 1 : 0);
 		}
 	}
+	cocosdc_update_ready(sdc);
 	if (sdc->dragon_addressing) {
 		return;
 	}
