@@ -523,10 +523,12 @@ static bool cocosdc_finish(struct part *p) {
 		// restored disk-set state across the remounts.
 		char *disk_set_dir[4];
 		unsigned disk_set_number[4];
+		bool raw_mount[4];
 		for (unsigned i = 0; i < 4; i++) {
 			disk_set_dir[i] = sdc->disk_set_dir[i];
 			sdc->disk_set_dir[i] = NULL;
 			disk_set_number[i] = sdc->disk_set_number[i];
+			raw_mount[i] = sdc->raw_mount[i];
 			(void)cocosdc_mount_image(sdc, i, "", 0, 0);
 		}
 		for (unsigned i = 0; i < 4; i++) {
@@ -534,7 +536,7 @@ static bool cocosdc_finish(struct part *p) {
 			sdc->ser_mounted_path[i] = NULL;
 			if (name && *name &&
 			    cocosdc_mount_image(sdc, i, name,
-						sdc->raw_mount[i], 0) != 0) {
+						raw_mount[i], 0) != 0) {
 				LOG_MOD_WARN("cocosdc",
 					"snapshot mount failed: %s\n", name);
 			}
