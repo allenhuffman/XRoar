@@ -79,7 +79,8 @@ struct cocosdc {
 	bool sdc2;
 	bool dragon_addressing;
 	bool command_mode;
-	bool startup_pending;
+	bool ser_mounts_cleared;
+	bool ser_raw_mount[4];
 	unsigned phase;
 	uint8_t status;
 	uint8_t command;
@@ -255,6 +256,7 @@ static uint8_t cocosdc_create_directory(struct cocosdc *sdc, const char *path);
 static uint8_t cocosdc_delete_path(struct cocosdc *sdc, const char *path);
 static uint8_t cocosdc_rename_path(struct cocosdc *sdc, const char *oldpath,
 		const char *newpath);
+static void cocosdc_load_startup_config(struct cocosdc *sdc);
 static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		unsigned drive, const char *path);
 
@@ -296,9 +298,18 @@ static bool cocosdc_read_elem(void *sptr, struct ser_handle *sh, int tag) {
 	case COCOSDC_SER_MOUNTED_PATH_3: {
 		unsigned drive = tag - COCOSDC_SER_MOUNTED_PATH_0;
 		char *name = ser_read_string(sh);
+		if (!sdc->ser_mounts_cleared) {
+			// Snapshot state replaces any STARTUP.CFG mounts
+			// made by the hard reset preceding the load.
+			sdc->ser_mounts_cleared = 1;
+			for (unsigned i = 0; i < 4; i++) {
+				sdc->ser_raw_mount[i] = sdc->raw_mount[i];
+				(void)cocosdc_mount_image(sdc, i, "", 0);
+			}
+		}
 		if (name && *name) {
 			(void)cocosdc_mount_image(sdc, drive, name,
-					sdc->raw_mount[drive]);
+					sdc->ser_raw_mount[drive]);
 		}
 		free(name);
 		break;
@@ -521,7 +532,7 @@ static void cocosdc_reset(struct cart *c, bool hard) {
 	sdc->rom_bank = !sdc->sdc2 && sdc->dragon_addressing ? 4 : 0;
 	sdc->flash_data = 0;
 	if (hard) {
-		sdc->startup_pending = 1;
+		sdc->ser_mounts_cleared = 0;
 		free(sdc->card_cwd);
 		sdc->card_cwd = xstrdup("");
 		free(sdc->directory_records);
@@ -531,6 +542,12 @@ static void cocosdc_reset(struct cart *c, bool hard) {
 		sdc->directory_listing = 0;
 		sdc->directory_count = 0;
 		sdc->directory_position = 0;
+		// Like the real controller at power-on, start with
+		// nothing mounted except what STARTUP.CFG names.
+		for (unsigned i = 0; i < 4; i++) {
+			(void)cocosdc_mount_image(sdc, i, "", 0);
+		}
+		cocosdc_load_startup_config(sdc);
 	}
 	sdc->drq_flag = sdc->intrq_flag = 0;
 	sdc->latch_old = -1;
@@ -585,6 +602,12 @@ static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
 	assert(tag == ui_tag_hd_filename);
 	int drive = uimsg->value;
 	if (drive < 0 || drive >= (sdc->sdc2 ? 4 : 2)) {
+		return;
+	}
+	if (!uimsg->data && !sdc->ui_hd_filename[drive] &&
+	    sdc->mounted_path[drive]) {
+		// Empty generic HD state (e.g. replayed after cartridge
+		// insertion) must not eject a guest or STARTUP.CFG mount.
 		return;
 	}
 	if (uimsg->data &&
@@ -2424,10 +2447,6 @@ static void command_extended(struct cocosdc *sdc, uint8_t command) {
 }
 
 static void command_write(struct cocosdc *sdc, uint8_t command) {
-	if (sdc->startup_pending) {
-		sdc->startup_pending = 0;
-		cocosdc_load_startup_config(sdc);
-	}
 	LOG_MOD_DEBUG(2, "cocosdc", "command $%02x params %02x %02x %02x\n",
 			command, sdc->param[0], sdc->param[1], sdc->param[2]);
 	sdc->version_pending[0] = sdc->version_pending[1] = 0;
