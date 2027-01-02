@@ -674,6 +674,46 @@ static void cocosdc_ui_set_hd_filename(void *sptr, int tag, void *smsg) {
 	cocosdc_mount_ui_hd(sdc, drive, (const char *)uimsg->data);
 }
 
+// The command protocol uses 256-byte logical sectors.  A block device
+// with 512-byte sectors (IMG/IDE) maps two logical sectors onto each
+// physical sector; writes are read-modify-write so the other half is
+// preserved.  Such images mount without an FDC view.
+static uint32_t cocosdc_bd_logical_sectors(struct blkdev *bd) {
+	return bd_num_sectors(bd) * (bd_sector_size(bd) / 256);
+}
+
+static bool cocosdc_bd_read_logical(struct blkdev *bd, uint32_t lsn,
+		uint8_t *buffer) {
+	if (lsn >= cocosdc_bd_logical_sectors(bd)) {
+		return 0;
+	}
+	if (bd_sector_size(bd) == 256) {
+		return bd_read_lsn(bd, lsn, buffer, 256);
+	}
+	uint8_t sector[512];
+	if (!bd_read_lsn(bd, lsn / 2, sector, sizeof(sector))) {
+		return 0;
+	}
+	memcpy(buffer, sector + (lsn & 1) * 256, 256);
+	return 1;
+}
+
+static bool cocosdc_bd_write_logical(struct blkdev *bd, uint32_t lsn,
+		uint8_t *buffer) {
+	if (lsn >= cocosdc_bd_logical_sectors(bd)) {
+		return 0;
+	}
+	if (bd_sector_size(bd) == 256) {
+		return bd_write_lsn(bd, lsn, buffer, 256);
+	}
+	uint8_t sector[512];
+	if (!bd_read_lsn(bd, lsn / 2, sector, sizeof(sector))) {
+		return 0;
+	}
+	memcpy(sector + (lsn & 1) * 256, buffer, 256);
+	return bd_write_lsn(bd, lsn / 2, sector, sizeof(sector));
+}
+
 static struct vdisk *cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc,
 		unsigned drive, struct blkdev *bd) {
 	if (!bd || bd_sector_size(bd) != 256) {
@@ -1253,10 +1293,8 @@ static void command_read_sector(struct cocosdc *sdc, uint8_t command) {
 				drive, command_lsn(sdc));
 		bool ok = sdc->raw_mount[drive] ?
 			command_read_raw_sector(sdc, drive) :
-			(bd_sector_size(sdc->blockdev[drive]) == 256 &&
-			 command_lsn(sdc) < bd_num_sectors(sdc->blockdev[drive]) &&
-			 bd_read_lsn(sdc->blockdev[drive], command_lsn(sdc),
-				     sdc->buffer, 256));
+			cocosdc_bd_read_logical(sdc->blockdev[drive],
+						command_lsn(sdc), sdc->buffer);
 		if (!ok) {
 			command_fail(sdc, COCOSDC_STATUS_NOT_FOUND);
 			return;
@@ -1684,7 +1722,7 @@ static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		bd = bd_open(filename);
 		if (bd && !raw) {
 			view = cocosdc_make_blockdev_fdc_view(sdc, drive, bd);
-			if (!view) {
+			if (!view && bd_sector_size(bd) == 256) {
 				bd_close(bd);
 				bd = NULL;
 			}
@@ -2403,10 +2441,8 @@ static void command_finish_write(struct cocosdc *sdc) {
 		cocosdc_flush_fdc_view(sdc, drive);
 		bool ok = sdc->raw_mount[drive] ?
 			command_write_raw_sector(sdc, drive) :
-			(bd_sector_size(sdc->blockdev[drive]) == 256 &&
-			 command_lsn(sdc) < bd_num_sectors(sdc->blockdev[drive]) &&
-			 bd_write_lsn(sdc->blockdev[drive], command_lsn(sdc),
-				      sdc->buffer, 256));
+			cocosdc_bd_write_logical(sdc->blockdev[drive],
+						 command_lsn(sdc), sdc->buffer);
 		if (!ok) {
 			command_fail(sdc, COCOSDC_STATUS_HARDWARE);
 			return;
@@ -2575,7 +2611,7 @@ static void command_extended(struct cocosdc *sdc, uint8_t command) {
 		if (have_file_info) {
 			// Real file size, including any header.
 		} else if (sdc->blockdev[drive]) {
-			size = (uint32_t)bd_num_sectors(sdc->blockdev[drive]) * 256;
+			size = cocosdc_bd_logical_sectors(sdc->blockdev[drive]) * 256;
 		} else {
 			struct vdisk *disk = sdc->vdrive_interface ?
 				vdrive_disk_in_drive(sdc->vdrive_interface, drive) : NULL;
@@ -2635,7 +2671,7 @@ static void command_extended(struct cocosdc *sdc, uint8_t command) {
 			return;
 		}
 		if (sdc->blockdev[drive]) {
-			uint32_t sectors = bd_num_sectors(sdc->blockdev[drive]);
+			uint32_t sectors = cocosdc_bd_logical_sectors(sdc->blockdev[drive]);
 			sdc->param[0] = sectors >> 16;
 			sdc->param[1] = sectors >> 8;
 			sdc->param[2] = sectors;
