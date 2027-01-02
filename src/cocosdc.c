@@ -244,7 +244,8 @@ static bool command_stream_block(struct cocosdc *sdc);
 static sds cocosdc_card_filename(struct cocosdc *sdc, const char *leaf);
 static sds cocosdc_card_path(struct cocosdc *sdc, const char *path);
 static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
-		const char *leaf, bool raw);
+		const char *leaf, bool raw, bool expand);
+static bool cocosdc_wildcard_match(const char *pattern, const char *name);
 static void cocosdc_set_mounted_name(struct cocosdc *sdc, unsigned drive,
 		const char *leaf);
 static bool cocosdc_mount_disk_set_number(struct cocosdc *sdc,
@@ -307,12 +308,12 @@ static bool cocosdc_read_elem(void *sptr, struct ser_handle *sh, int tag) {
 			sdc->ser_mounts_cleared = 1;
 			for (unsigned i = 0; i < 4; i++) {
 				sdc->ser_raw_mount[i] = sdc->raw_mount[i];
-				(void)cocosdc_mount_image(sdc, i, "", 0);
+				(void)cocosdc_mount_image(sdc, i, "", 0, 0);
 			}
 		}
 		if (name && *name) {
 			(void)cocosdc_mount_image(sdc, drive, name,
-					sdc->ser_raw_mount[drive]);
+					sdc->ser_raw_mount[drive], 0);
 		}
 		free(name);
 		break;
@@ -558,7 +559,7 @@ static void cocosdc_reset(struct cart *c, bool hard) {
 		for (unsigned i = 0; i < 4; i++) {
 			ui_hd_filename[i] = sdc->ui_hd_filename[i];
 			sdc->ui_hd_filename[i] = NULL;
-			(void)cocosdc_mount_image(sdc, i, "", 0);
+			(void)cocosdc_mount_image(sdc, i, "", 0, 0);
 		}
 		cocosdc_load_startup_config(sdc);
 		for (unsigned i = 0; i < 4; i++) {
@@ -1466,8 +1467,78 @@ static sds cocosdc_card_filename(struct cocosdc *sdc, const char *leaf) {
 	return filename;
 }
 
+// Firmware mount lookup: a wildcard leaf mounts the first
+// matching file, and a leaf with no extension retries as
+// leaf.*.  An exact literal match always wins.  Returns a
+// guest path to mount instead, or NULL to mount leaf as-is.
+
+static sds cocosdc_expand_mount_leaf(struct cocosdc *sdc, const char *leaf) {
+	const char *slash = strrchr(leaf, '/');
+	const char *backslash = strrchr(leaf, '\\');
+	if (backslash && (!slash || backslash > slash)) {
+		slash = backslash;
+	}
+	const char *component = slash ? slash + 1 : leaf;
+	bool wildcard = strchr(component, '*') || strchr(component, '?');
+	if (!wildcard && strchr(component, '.')) {
+		return NULL;
+	}
+	sds literal = cocosdc_card_filename(sdc, leaf);
+	struct stat st;
+	bool literal_exists = literal && stat(literal, &st) == 0;
+	sdsfree(literal);
+	if (literal_exists) {
+		return NULL;
+	}
+	sds pattern = sdsnew(component);
+	if (!wildcard) {
+		pattern = sdscat(pattern, ".*");
+	}
+	sds parent = slash ? sdsnewlen(leaf, slash - leaf) : sdsnew(".");
+	if (!sdslen(parent)) {
+		sdsfree(parent);
+		parent = sdsnew("/");
+	}
+	sds host_parent = cocosdc_card_filename(sdc, parent);
+	DIR *dir = host_parent ? opendir(host_parent) : NULL;
+	sds expanded = NULL;
+	struct dirent *de;
+	while (dir && !expanded && (de = readdir(dir))) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0 ||
+		    !cocosdc_wildcard_match(pattern, de->d_name)) {
+			continue;
+		}
+		sds candidate = sdscatfmt(sdsempty(), "%s/%s",
+					  host_parent, de->d_name);
+		bool is_file = stat(candidate, &st) == 0 &&
+			!S_ISDIR(st.st_mode);
+		sdsfree(candidate);
+		if (is_file) {
+			expanded = sdscatfmt(sdsempty(), "%s/%s",
+					     parent, de->d_name);
+		}
+	}
+	if (dir) {
+		closedir(dir);
+	}
+	sdsfree(host_parent);
+	sdsfree(parent);
+	sdsfree(pattern);
+	return expanded;
+}
+
 static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
-		const char *leaf, bool raw) {
+		const char *leaf, bool raw, bool expand) {
+	if (expand && *leaf) {
+		sds expanded = cocosdc_expand_mount_leaf(sdc, leaf);
+		if (expanded) {
+			uint8_t status = cocosdc_mount_image(sdc, drive,
+							     expanded, raw, 0);
+			sdsfree(expanded);
+			return status;
+		}
+	}
 	if (!*leaf) {
 		cocosdc_flush_fdc_view(sdc, drive);
 		if (sdc->vdrive_interface) {
@@ -1742,7 +1813,7 @@ static bool cocosdc_mount_disk_set_number(struct cocosdc *sdc,
 	free(match);
 	sdsfree(directory);
 	char *saved_dir = xstrdup(sdc->disk_set_dir[drive]);
-	bool ok = cocosdc_mount_image(sdc, drive, path, 0) == 0;
+	bool ok = cocosdc_mount_image(sdc, drive, path, 0, 0) == 0;
 	sdsfree(path);
 	if (ok) {
 		sdc->disk_set_dir[drive] = saved_dir;
@@ -1762,7 +1833,7 @@ static uint8_t command_mount_image(struct cocosdc *sdc) {
 	bool raw = sdc->buffer[0] == 'm';
 	char *leaf = (char *)sdc->buffer + 2;
 	leaf[253] = 0;
-	return cocosdc_mount_image(sdc, drive, leaf, raw);
+	return cocosdc_mount_image(sdc, drive, leaf, raw, 1);
 }
 
 static bool cocosdc_wildcard_match(const char *pattern, const char *name) {
@@ -2086,7 +2157,7 @@ static uint8_t cocosdc_rename_path(struct cocosdc *sdc, const char *oldpath,
 
 static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		unsigned drive, const char *path) {
-	uint8_t status = cocosdc_mount_image(sdc, drive, path, 0);
+	uint8_t status = cocosdc_mount_image(sdc, drive, path, 0, 0);
 	if (status != COCOSDC_STATUS_NOT_FOUND) {
 		return status;
 	}
@@ -2123,7 +2194,7 @@ static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		return COCOSDC_STATUS_HARDWARE;
 	}
 	sdsfree(filename);
-	status = cocosdc_mount_image(sdc, drive, path, 0);
+	status = cocosdc_mount_image(sdc, drive, path, 0, 0);
 	return status;
 }
 
@@ -2213,7 +2284,7 @@ static void cocosdc_load_startup_config(struct cocosdc *sdc) {
 					filename, line_number);
 			continue;
 		}
-		if (cocosdc_mount_image(sdc, drive, leaf, 0) == 0) {
+		if (cocosdc_mount_image(sdc, drive, leaf, 0, 0) == 0) {
 			LOG_MOD_DEBUG(1, "cocosdc",
 					"startup drive %u mounted from %s\n",
 					drive, leaf);
