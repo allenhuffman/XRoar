@@ -259,6 +259,7 @@ static uint8_t cocosdc_rename_path(struct cocosdc *sdc, const char *oldpath,
 static void cocosdc_load_startup_config(struct cocosdc *sdc);
 static void cocosdc_mount_ui_hd(struct cocosdc *sdc, unsigned drive,
 		const char *filename);
+static void cocosdc_flush_fdc_view(struct cocosdc *sdc, unsigned drive);
 static uint8_t cocosdc_create_and_mount_image(struct cocosdc *sdc,
 		unsigned drive, const char *path);
 
@@ -362,6 +363,7 @@ static bool cocosdc_write_elem(void *sptr, struct ser_handle *sh, int tag) {
 	case COCOSDC_SER_MOUNTED_PATH_2:
 	case COCOSDC_SER_MOUNTED_PATH_3: {
 		unsigned drive = tag - COCOSDC_SER_MOUNTED_PATH_0;
+		cocosdc_flush_fdc_view(sdc, drive);
 		ser_write_string(sh, tag, sdc->mounted_path[drive]);
 		break;
 	}
@@ -490,6 +492,7 @@ static void cocosdc_free(struct part *p) {
 	// interface and FDC, so both must still be valid.
 	cart_rom_free(p);
 	for (unsigned i = 0; i < 4; i++) {
+		cocosdc_flush_fdc_view(sdc, i);
 		if (sdc->vdrive_interface && sdc->blockdev_fdc_view[i] ==
 		    vdrive_disk_in_drive(sdc->vdrive_interface, i)) {
 			vdrive_eject_disk(sdc->vdrive_interface, i);
@@ -629,6 +632,7 @@ static void cocosdc_mount_ui_hd(struct cocosdc *sdc, unsigned drive,
 	}
 	struct vdisk *view = bd ?
 		cocosdc_make_blockdev_fdc_view(sdc, drive, bd) : NULL;
+	cocosdc_flush_fdc_view(sdc, drive);
 	if (sdc->blockdev[drive]) {
 		bd_close(sdc->blockdev[drive]);
 	}
@@ -694,10 +698,59 @@ static struct vdisk *cocosdc_make_blockdev_fdc_view(struct cocosdc *sdc,
 		vdisk_unref(disk);
 		return NULL;
 	}
-	disk->write_protect = 1;
+	// Writable through the FDC, like the first 1,440 sectors
+	// of a hard-disk image on real hardware.  Generic vdisk
+	// save cannot persist this synthetic view, so write-back
+	// stays off and cocosdc_flush_fdc_view() writes changed
+	// sectors through the block device.
+	disk->write_protect = 0;
 	disk->write_back = 0;
+	disk->dirty = 0;
 	LOG_MOD_DEBUG(2, "cocosdc", "FDC view drive %u: 80 tracks, 18 sectors\n", drive);
 	return disk;
+}
+
+// Write FDC-view sectors the guest changed back to the block
+// device.  Called before the view is ejected or replaced, and
+// before command-mode access to the same image, so the two
+// views cannot disagree.
+
+static void cocosdc_flush_fdc_view(struct cocosdc *sdc, unsigned drive) {
+	struct vdisk *view = sdc->blockdev_fdc_view[drive];
+	struct blkdev *bd = sdc->blockdev[drive];
+	if (!view || !bd || !view->dirty) {
+		return;
+	}
+	struct vdisk_ctx *ctx = vdisk_ctx_new(view);
+	if (!ctx) {
+		return;
+	}
+	uint64_t num_sectors = bd_num_sectors(bd);
+	unsigned flush_sectors = num_sectors < 80 * 18 ?
+		(unsigned)num_sectors : 80 * 18;
+	bool ok = 1;
+	for (unsigned lsn = 0; lsn < flush_sectors; lsn++) {
+		uint8_t view_data[256];
+		uint8_t bd_data[256];
+		if (!vdisk_read_sector(ctx, lsn / 18, 0, (lsn % 18) + 1,
+				       sizeof(view_data), view_data) ||
+		    !bd_read_lsn(bd, lsn, bd_data, sizeof(bd_data))) {
+			ok = 0;
+			continue;
+		}
+		if (memcmp(view_data, bd_data, sizeof(view_data)) != 0 &&
+		    !bd_write_lsn(bd, lsn, view_data, sizeof(view_data))) {
+			ok = 0;
+		}
+	}
+	vdisk_ctx_free(ctx);
+	if (ok) {
+		view->dirty = 0;
+	} else {
+		LOG_MOD_WARN("cocosdc",
+				"drive %u: could not write back FDC view\n",
+				drive);
+	}
 }
 
 static bool in_coco_sdc_region(uint16_t address) {
@@ -1175,6 +1228,7 @@ static void command_read_sector(struct cocosdc *sdc, uint8_t command) {
 		single_sided = (command & 0x02) != 0;
 	}
 	if (sdc->blockdev[drive]) {
+		cocosdc_flush_fdc_view(sdc, drive);
 		LOG_MOD_DEBUG(2, "cocosdc",
 				"read drive %u lsn $%06x from block device\n",
 				drive, command_lsn(sdc));
@@ -1415,6 +1469,7 @@ static sds cocosdc_card_filename(struct cocosdc *sdc, const char *leaf) {
 static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		const char *leaf, bool raw) {
 	if (!*leaf) {
+		cocosdc_flush_fdc_view(sdc, drive);
 		if (sdc->vdrive_interface) {
 			vdrive_eject_disk(sdc->vdrive_interface, drive);
 		}
@@ -1562,6 +1617,7 @@ static uint8_t cocosdc_mount_image(struct cocosdc *sdc, unsigned drive,
 		sdsfree(filename);
 		return COCOSDC_STATUS_NOT_FOUND;
 	}
+	cocosdc_flush_fdc_view(sdc, drive);
 	if (sdc->vdrive_interface) {
 		vdrive_eject_disk(sdc->vdrive_interface, drive);
 	}
@@ -2255,6 +2311,7 @@ static void command_finish_write(struct cocosdc *sdc) {
 		single_sided = (sdc->command & 0x02) != 0;
 	}
 	if (sdc->blockdev[drive]) {
+		cocosdc_flush_fdc_view(sdc, drive);
 		bool ok = sdc->raw_mount[drive] ?
 			command_write_raw_sector(sdc, drive) :
 			(bd_sector_size(sdc->blockdev[drive]) == 256 &&
