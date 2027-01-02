@@ -81,6 +81,9 @@ struct cocosdc {
 	bool command_mode;
 	bool ser_mounts_cleared;
 	bool ser_raw_mount[4];
+	bool ser_restore_pending;
+	char *ser_mounted_path[4];
+	char *ser_ui_hd_filename[4];
 	unsigned phase;
 	uint8_t status;
 	uint8_t command;
@@ -140,6 +143,10 @@ struct cocosdc {
 #define COCOSDC_SER_DISK_SET_DIR_3 (34)
 #define COCOSDC_SER_DIRECTORY_RESTORE (43)
 #define COCOSDC_SER_STREAM_BLOCK (44)
+#define COCOSDC_SER_UI_HD_FILENAME_0 (52)
+#define COCOSDC_SER_UI_HD_FILENAME_1 (53)
+#define COCOSDC_SER_UI_HD_FILENAME_2 (54)
+#define COCOSDC_SER_UI_HD_FILENAME_3 (55)
 
 static bool cocosdc_read_elem(void *sptr, struct ser_handle *sh, int tag);
 static bool cocosdc_write_elem(void *sptr, struct ser_handle *sh, int tag);
@@ -194,6 +201,11 @@ static const struct ser_struct ser_struct_cocosdc[] = {
 	SER_ID_STRUCT_ELEM(COCOSDC_SER_STREAM_BLOCK, struct cocosdc, stream_block),
 	SER_ID_STRUCT_ELEM(45, struct cocosdc, stream_final),
 	SER_ID_STRUCT_ELEM(46, struct cocosdc, stream_active),
+	SER_ID_STRUCT_ELEM(51, struct cocosdc, dragon_addressing),
+	SER_ID_STRUCT_UNHANDLED(COCOSDC_SER_UI_HD_FILENAME_0),
+	SER_ID_STRUCT_UNHANDLED(COCOSDC_SER_UI_HD_FILENAME_1),
+	SER_ID_STRUCT_UNHANDLED(COCOSDC_SER_UI_HD_FILENAME_2),
+	SER_ID_STRUCT_UNHANDLED(COCOSDC_SER_UI_HD_FILENAME_3),
 };
 
 static const struct ser_struct_data cocosdc_ser_struct_data = {
@@ -302,21 +314,12 @@ static bool cocosdc_read_elem(void *sptr, struct ser_handle *sh, int tag) {
 	case COCOSDC_SER_MOUNTED_PATH_2:
 	case COCOSDC_SER_MOUNTED_PATH_3: {
 		unsigned drive = tag - COCOSDC_SER_MOUNTED_PATH_0;
-		char *name = ser_read_string(sh);
-		if (!sdc->ser_mounts_cleared) {
-			// Snapshot state replaces any STARTUP.CFG mounts
-			// made by the hard reset preceding the load.
-			sdc->ser_mounts_cleared = 1;
-			for (unsigned i = 0; i < 4; i++) {
-				sdc->ser_raw_mount[i] = sdc->raw_mount[i];
-				(void)cocosdc_mount_image(sdc, i, "", 0, 0);
-			}
-		}
-		if (name && *name) {
-			(void)cocosdc_mount_image(sdc, drive, name,
-					sdc->ser_raw_mount[drive], 0);
-		}
-		free(name);
+		// Defer reopening until finish(): the FDC subpart does
+		// not exist yet while fields are being read, and
+		// mounting now dereferences it.
+		sdc->ser_restore_pending = 1;
+		free(sdc->ser_mounted_path[drive]);
+		sdc->ser_mounted_path[drive] = ser_read_string(sh);
 		break;
 	}
 	case COCOSDC_SER_DISK_SET_DIR_0:
@@ -326,6 +329,16 @@ static bool cocosdc_read_elem(void *sptr, struct ser_handle *sh, int tag) {
 		unsigned drive = tag - COCOSDC_SER_DISK_SET_DIR_0;
 		free(sdc->disk_set_dir[drive]);
 		sdc->disk_set_dir[drive] = ser_read_string(sh);
+		break;
+	}
+	case COCOSDC_SER_UI_HD_FILENAME_0:
+	case COCOSDC_SER_UI_HD_FILENAME_1:
+	case COCOSDC_SER_UI_HD_FILENAME_2:
+	case COCOSDC_SER_UI_HD_FILENAME_3: {
+		unsigned drive = tag - COCOSDC_SER_UI_HD_FILENAME_0;
+		sdc->ser_restore_pending = 1;
+		free(sdc->ser_ui_hd_filename[drive]);
+		sdc->ser_ui_hd_filename[drive] = ser_read_string(sh);
 		break;
 	}
 	case COCOSDC_SER_DIRECTORY_RESTORE:
@@ -375,6 +388,14 @@ static bool cocosdc_write_elem(void *sptr, struct ser_handle *sh, int tag) {
 	case COCOSDC_SER_DISK_SET_DIR_3: {
 		unsigned drive = tag - COCOSDC_SER_DISK_SET_DIR_0;
 		ser_write_string(sh, tag, sdc->disk_set_dir[drive]);
+		break;
+	}
+	case COCOSDC_SER_UI_HD_FILENAME_0:
+	case COCOSDC_SER_UI_HD_FILENAME_1:
+	case COCOSDC_SER_UI_HD_FILENAME_2:
+	case COCOSDC_SER_UI_HD_FILENAME_3: {
+		unsigned drive = tag - COCOSDC_SER_UI_HD_FILENAME_0;
+		ser_write_string(sh, tag, sdc->ui_hd_filename[drive]);
 		break;
 	}
 	case COCOSDC_SER_DIRECTORY_RESTORE:
@@ -455,6 +476,15 @@ static bool cocosdc_finish(struct part *p) {
 	const char *fdc_name = sdc->dragon_addressing ? "WD2797" : "WD2793";
 	sdc->fdc = (struct WD279X *)part_component_by_id_is_a(p, "FDC", fdc_name);
 	if (!sdc->fdc) {
+		// Snapshot written before dragon_addressing was
+		// serialized: derive it from the restored FDC type.
+		sdc->fdc = (struct WD279X *)part_component_by_id_is_a(p,
+				"FDC", sdc->dragon_addressing ? "WD2793" : "WD2797");
+		if (sdc->fdc) {
+			sdc->dragon_addressing = !sdc->dragon_addressing;
+		}
+	}
+	if (!sdc->fdc) {
 		return 0;
 	}
 
@@ -486,6 +516,47 @@ static bool cocosdc_finish(struct part *p) {
 	if (sdc->card_dir && *sdc->card_dir) {
 		LOG_MOD_DEBUG(1, "cocosdc", "SD card root: %s\n", sdc->card_dir);
 	}
+	if (sdc->ser_restore_pending) {
+		sdc->ser_restore_pending = 0;
+		// Snapshot mounts replace any STARTUP.CFG mounts made
+		// by a hard reset preceding the load.  Preserve the
+		// restored disk-set state across the remounts.
+		char *disk_set_dir[4];
+		unsigned disk_set_number[4];
+		for (unsigned i = 0; i < 4; i++) {
+			disk_set_dir[i] = sdc->disk_set_dir[i];
+			sdc->disk_set_dir[i] = NULL;
+			disk_set_number[i] = sdc->disk_set_number[i];
+			(void)cocosdc_mount_image(sdc, i, "", 0, 0);
+		}
+		for (unsigned i = 0; i < 4; i++) {
+			char *name = sdc->ser_mounted_path[i];
+			sdc->ser_mounted_path[i] = NULL;
+			if (name && *name &&
+			    cocosdc_mount_image(sdc, i, name,
+						sdc->raw_mount[i], 0) != 0) {
+				LOG_MOD_WARN("cocosdc",
+					"snapshot mount failed: %s\n", name);
+			}
+			free(name);
+		}
+		for (unsigned i = 0; i < 4; i++) {
+			char *name = sdc->ser_ui_hd_filename[i];
+			sdc->ser_ui_hd_filename[i] = NULL;
+			if (name && *name) {
+				cocosdc_mount_ui_hd(sdc, i, name);
+				if (!sdc->ui_hd_filename[i]) {
+					LOG_MOD_WARN("cocosdc",
+						"snapshot UI mount failed: %s\n",
+						name);
+				}
+			}
+			free(name);
+			free(sdc->disk_set_dir[i]);
+			sdc->disk_set_dir[i] = disk_set_dir[i];
+			sdc->disk_set_number[i] = disk_set_number[i];
+		}
+	}
 	return cart_finish(p);
 }
 
@@ -506,6 +577,8 @@ static void cocosdc_free(struct part *p) {
 		free(sdc->mounted_name[i]);
 		free(sdc->mounted_path[i]);
 		free(sdc->ui_hd_filename[i]);
+		free(sdc->ser_mounted_path[i]);
+		free(sdc->ser_ui_hd_filename[i]);
 		free(sdc->disk_set_dir[i]);
 	}
 	free(sdc->directory_pattern);
